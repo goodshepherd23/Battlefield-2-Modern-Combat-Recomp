@@ -48,7 +48,7 @@ the Visual C++ runtime DLLs into a folder with an `assets` folder holding the ga
 | Path | What |
 |---|---|
 | `sdk/` | [XboxXBE-Recomp](https://github.com/TGP482/XboxXBE-Recomp), pinned to a known commit |
-| `patches/` | this port's changes to the SDK (renderer, latency, HUD layout, Reflex, SSAO), applied before building |
+| `patches/` | this port's changes to the SDK (renderer, latency, HUD layout, Reflex, SSAO, multiplayer image), applied before building |
 | `config/game.toml` | the recompiler's input: the XDK functions found in the XBE, and this port's hooks |
 | `src/common/` | the host side: settings, the F10 panel, mouse and keyboard, controller layout |
 | `src/game/` | hooks into the game's code: `X86_FUNC(sub_XXXXXXXX)` replaces the recompiled function at that address |

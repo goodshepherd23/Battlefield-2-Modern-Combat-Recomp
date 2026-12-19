@@ -167,7 +167,8 @@ const app::GameInfo app::kGame = {
     .splash = L"splash",                       // optional splash.png or splash.bmp beside the exe
     .missing = L"Put Battlefield 2: Modern Combat (USA) in the assets folder: its disc image (.iso), or default.xbe "
                L"with the .viv files and folders beside it.",
-    .images = {{"default.xbe", "BF2MC"}},      // each recompiled xbe and its exe, for title launches
+    // each recompiled xbe and its exe, for title launches; multiplayer first, the plain name matches it too
+    .images = {{"bf2mc_mp\\default.xbe", "BF2MC_MP"}, {"default.xbe", "BF2MC"}},
     .options = {{"ultrawide", &game::g_ultrawide, nullptr},           // full window width past 16:9
                 {"fov_percent", nullptr, &game::g_fov_percent},           // view width, 100 the game's
                 {"gun_fov_percent", nullptr, &game::g_gun_fov_percent},   // gun width, 100 the game's

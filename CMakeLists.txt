@@ -22,7 +22,7 @@ endif()
 include(${SDK}/cmake/XbeRecomp.cmake)
 
 file(GLOB XBE_HOST_SOURCES CONFIGURE_DEPENDS src/*/*.cpp)
-list(FILTER XBE_HOST_SOURCES EXCLUDE REGEX "/src/game/")
+list(FILTER XBE_HOST_SOURCES EXCLUDE REGEX "/src/(game|mp)/")
 
 # partitions as xbe_symbols wrote them into config/game.toml
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS config/game.toml)
@@ -37,6 +37,12 @@ endif()
 
 # target name = GAME_EXE in build.bat, xbe = GAME_XBE
 add_xbe_image(BF2MC default.xbe game.toml ${GAME_PARTITIONS} game)
+
+# multiplayer: the disc's bf2mc_mp\default.xbe, its own image the single player one launches
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS config/mp.toml)
+file(STRINGS config/mp.toml MP_PARTITIONS REGEX "^partitions *=")
+string(REGEX MATCH "[0-9]+" MP_PARTITIONS "${MP_PARTITIONS}")
+add_xbe_image(BF2MC_MP bf2mc_mp/default.xbe mp.toml ${MP_PARTITIONS} mp)
 
 # NVIDIA Reflex through NVAPI (patches/sdk-zzz-reflex.patch): nvapi/ is NVIDIA's NVAPI repository, which CI clones;
 # without it the build goes on and Reflex shows as not available

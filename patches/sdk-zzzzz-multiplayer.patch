@@ -1,0 +1,304 @@
+diff --git a/runtime/app/game_code.cpp b/runtime/app/game_code.cpp
+index 0582ed9..e210c33 100644
+--- a/runtime/app/game_code.cpp
++++ b/runtime/app/game_code.cpp
+@@ -94,7 +94,14 @@ fs::path ConfigFor(const std::string& xbe) {
+     for (auto& e : fs::directory_iterator(CompilerDir() / "config", ec)) {
+         try {
+             toml::table t = toml::parse_file(e.path().string());
+-            if (fs::path(t["xbe"]["path"].value_or(std::string())).filename() == xbe) return e.path();
++            std::string rel, path = t["xbe"]["path"].value_or(std::string());
++            for (auto& part : fs::path(path)) {
++                std::string s = part.string(), low = s;
++                for (char& c : low) c = char(std::tolower(uint8_t(c)));
++                if (low == "assets") rel.clear();
++                else rel += (rel.empty() ? "" : "\\") + s;
++            }
++            if (rel == xbe) return e.path();
+         } catch (const toml::parse_error&) {
+         }
+     }
+diff --git a/runtime/kernel/boot.cpp b/runtime/kernel/boot.cpp
+index 5cfc290..6a1c487 100644
+--- a/runtime/kernel/boot.cpp
++++ b/runtime/kernel/boot.cpp
+@@ -156,14 +156,14 @@ bool Boot(std::vector<uint8_t> xbe, const std::string& xbe_name, const std::stri
+ }
+ 
+ const char* ImageExe(std::string xbe_path) {
+-    for (char& c : xbe_path) c = char(std::tolower(uint8_t(c)));
++    for (char& c : xbe_path) c = c == ';' ? '\\' : char(std::tolower(uint8_t(c)));
+     // Xbox paths ignore case; a row keeps the xbe's own name, which the code DLL and config lookups compare exactly
+     for (auto& [xbe, exe] : app::kGame.images) {
+         std::string name = xbe;
+         for (char& c : name) c = char(std::tolower(uint8_t(c)));
+         size_t n = name.size();
+         if (xbe_path.size() >= n && xbe_path.compare(xbe_path.size() - n, n, name) == 0 &&
+-            (xbe_path.size() == n || xbe_path[xbe_path.size() - n - 1] == '\\' || xbe_path[xbe_path.size() - n - 1] == ';'))
++            (xbe_path.size() == n || xbe_path[xbe_path.size() - n - 1] == '\\'))
+             return exe;
+     }
+     return nullptr;
+diff --git a/runtime/kernel/xboxkrnl.cpp b/runtime/kernel/xboxkrnl.cpp
+index bec6e36..5f90591 100644
+--- a/runtime/kernel/xboxkrnl.cpp
++++ b/runtime/kernel/xboxkrnl.cpp
+@@ -5,6 +5,7 @@
+ #include <ctime>
+ 
+ #include "app/app.h"
++#include "image_symbols.h"
+ #include "kernel/crypto.h"
+ #include "kernel/exports.h"
+ #include "xbe/xbe.h"
+@@ -91,7 +92,8 @@ void InitKernelData() {
+     W16(ver + 2, 0);
+     W16(ver + 4, 5838);
+     W16(ver + 6, 1);
+-    PutAnsi(DataAddress(326), "\\Device\\CdRom0\\default.xbe");
++    // the running xbe on the disc: the XAPI's start maps D: to its folder
++    PutAnsi(DataAddress(326), "\\Device\\CdRom0\\" IMAGE_XBE);
+     PutAnsi(DataAddress(41), "RECOMP HARD DISK");
+     PutAnsi(DataAddress(42), "0000000000000000");
+     W32(DataAddress(40), 3);
+diff --git a/runtime/xdk/d3d8.cpp b/runtime/xdk/d3d8.cpp
+index 7744234..c5c319a 100644
+--- a/runtime/xdk/d3d8.cpp
++++ b/runtime/xdk/d3d8.cpp
+@@ -29,6 +29,7 @@
+ 
+ using namespace kernel;
+ 
++
+ namespace dispatch {
+ bool InCode(uint32_t va);  // cpu/dispatch.cpp
+ }
+@@ -124,6 +125,8 @@ uint32_t g_buffer_count = 2;
+ uint32_t g_depth = 0;
+ uint32_t g_scratch_push = 0, g_scratch_size = 0;
+ uint32_t g_walk = 0;  // first scratch command not read yet
++// titles that draw by writing primitives to the push buffer themselves: Walk runs them, and every D3D call walks first
++bool g_walk_draws = false;
+ 
+ uint32_t Dev(uint32_t off) { return R32(kDevice + off); }
+ void SetDev(uint32_t off, uint32_t v) { W32(kDevice + off, v); }
+@@ -355,6 +358,18 @@ void VerticalBlank(X86Context& ctx) {
+ 
+ gpu::State& State() { return g_state; }
+ std::recursive_mutex& Lock() { return g_lock; }
++void DrawPushedPrimitives(bool on) {
++    std::lock_guard<std::recursive_mutex> lock(g_lock);
++    g_walk_draws = on;
++}
++
++// with pushed primitives drawn, each D3D call first runs the commands pushed before it
++void WalkPending() {
++    if (!g_walk_draws) return;
++    std::lock_guard<std::recursive_mutex> lock(g_lock);
++    Walk(Dev(kDevPush));
++}
++
+ void FinishQueuedDraws() {
+     std::lock_guard<std::recursive_mutex> lock(g_lock);
+     Walk(Dev(kDevPush));
+@@ -364,6 +379,13 @@ void FinishQueuedDraws() {
+ 
+ }  // namespace d3d
+ 
++namespace d3d {
++void WalkPending();
++}
++// every D3D function below reads what the title pushed before it first (when it draws through pushes)
++#undef HLE_BEFORE
++#define HLE_BEFORE() ::d3d::WalkPending()
++
+ using namespace d3d;
+ 
+ // device
+@@ -617,6 +639,7 @@ HLE_STDCALL(D3DDevice_GetDepthStencilSurface2, 0) {
+ 
+ namespace {
+ std::atomic<uint32_t> g_presents{0};
++
+ }  // namespace
+ 
+ HLE_STDCALL(D3DDevice_Swap, 1) {
+@@ -1389,11 +1412,21 @@ bool ApplyConstant(uint32_t m, uint32_t v) {
+     return true;
+ }
+ 
+-// reads the commands pushed since the last call: vertex data between a begin and an end is drawn, visibility tests
+-// are run, constants are stored, the rest is skipped
++// the commands between begin and end, primitives drawn (below, with EndPush)
++void RunCommands(uint32_t begin, uint32_t end);
++
++// reads the commands pushed since the last call: visibility tests are run, constants are stored, the rest is skipped,
++// or with g_walk_draws all of it run as EndPush runs it
++
+ void Walk(uint32_t end) {
+     if (!g_walk || end < g_walk || end > g_scratch_push + g_scratch_size) return;
+-    for (uint32_t p = g_walk; p + 4 <= end;) {
++    uint32_t from = g_walk;
++    g_walk = end;  // first: a draw below may walk again
++    if (g_walk_draws) {
++        RunCommands(from, end);
++        return;
++    }
++    for (uint32_t p = from; p + 4 <= end;) {
+         // count in bits 18 to 28, bit 30 keeps the method for every value
+         uint32_t head = R32(p), method = head & 0x1FFC, n = (head >> 18) & 0x7FF;
+         p += 4;
+@@ -1405,7 +1438,6 @@ void Walk(uint32_t end) {
+             if (!ApplyConstant(m, v)) ApplyImmediate(m, v);
+         }
+     }
+-    g_walk = end;
+ }
+ }  // namespace
+ }  // namespace d3d
+@@ -1434,7 +1466,9 @@ static void DrawInline(uint32_t prim, const std::vector<uint32_t>& vertices) {
+     else LOG_FIRST(8, "d3d: EndPush primitive %u dropped, %u bytes of vertices of %u", prim, bytes, stride);
+ }
+ 
+-static void RunCommands(uint32_t begin, uint32_t end) {
++namespace d3d {
++namespace {
++void RunCommands(uint32_t begin, uint32_t end) {
+     constexpr uint32_t kBeginEnd = 0x17FC, kInlineArray = 0x1818;
+     // vertex array offsets and formats, then index elements and draw arrays up to the inline array
+     constexpr uint32_t kArrayOffsets = 0x1720, kArrayFormatsEnd = 0x17A0, kArrayDraws = 0x1800;
+@@ -1466,10 +1500,12 @@ static void RunCommands(uint32_t begin, uint32_t end) {
+         }
+     }
+ }
++}  // namespace
++}  // namespace d3d
+ 
+ HLE_STDCALL(D3DDevice_EndPush, 1) {
+     std::lock_guard<std::recursive_mutex> lock(g_lock);
+-    RunCommands(g_push_begin, a[0]);
++    d3d::RunCommands(g_push_begin, a[0]);
+     g_push_begin = 0;
+     ScratchPush();
+     return a[0];
+@@ -1483,7 +1519,7 @@ HLE_STDCALL(D3DDevice_RunPushBuffer, 2) {
+     LOG_FIRST(8, "d3d: RunPushBuffer %08X, %u bytes, first command %08X", data, size, size ? R32(data) : 0);
+     if (a[1]) LOG_FIRST(1, "d3d: RunPushBuffer fixups are not applied");
+     Walk(Dev(kDevPush));
+-    if (size >= 4) RunCommands(data, data + size - 4);
++    if (size >= 4) d3d::RunCommands(data, data + size - 4);
+     return 0;
+ }
+ 
+diff --git a/runtime/xdk/d3d8.h b/runtime/xdk/d3d8.h
+index e3ca73e..5cc9020 100644
+--- a/runtime/xdk/d3d8.h
++++ b/runtime/xdk/d3d8.h
+@@ -10,5 +10,8 @@ std::recursive_mutex& Lock();
+ // [bf2mc patch] every draw queued so far is read by the renderer before this returns: for a title about to refill
+ // vertex memory those draws still point at, without a lock the library would see
+ void FinishQueuedDraws();
++// for a title whose own code writes primitives to the push buffer (an inlined BeginPush): they are drawn, and every
++// D3D call reads what was pushed before it first, so the draws see the state they were pushed under
++void DrawPushedPrimitives(bool on);
+ 
+ }  // namespace d3d
+diff --git a/runtime/xdk/dsound.cpp b/runtime/xdk/dsound.cpp
+index b322778..9869074 100644
+--- a/runtime/xdk/dsound.cpp
++++ b/runtime/xdk/dsound.cpp
+@@ -25,6 +25,10 @@ X86Func* Find(uint32_t guest);
+ }
+ 
+ // configs written before the SDK knew the name
++#ifndef SYM_IDirectSound_CreateSoundStream
++#define SYM_IDirectSound_CreateSoundStream FFFFFF0F
++#define HAS_IDirectSound_CreateSoundStream 0
++#endif
+ #ifndef SYM_IDirectSound_SynchPlayback
+ #define SYM_IDirectSound_SynchPlayback FFFFFF00
+ #define HAS_IDirectSound_SynchPlayback 0
+@@ -1095,12 +1099,12 @@ BUFFER(SetFormat, 2) {
+ 
+ // streams, the object carries the XDK's own vtable
+ 
+-HLE_STDCALL(DirectSoundCreateStream, 2) {
++// a stream object for the description at desc, written to out
++static uint32_t CreateStream(uint32_t desc, uint32_t out) {
+     XDK_REQUIRE("dsound", XDK_KEY(CDirectSoundStream_Vtable), XDK_KEY(CDirectSoundStream_Vtable2),
+                 XDK_DATA(DSound_StreamVtable), XDK_DATA(DSound_StreamVtable2));
+     std::lock_guard<std::recursive_mutex> lock(g_lock);
+     Start();
+-    uint32_t desc = a[0];
+     uint32_t obj = mem::AllocSystem(0x80);
+     std::memset(HostPtr(obj), 0, 0x80);
+     W32(obj + XDK_CDirectSoundStream_Vtable, kStreamVtable);
+@@ -1116,10 +1120,17 @@ HLE_STDCALL(DirectSoundCreateStream, 2) {
+     SetBins(v, R32(desc + 20));
+     v.is3d = flags & 0x10;  // DSBCAPS_CTRL3D
+     v.headroom = DefaultHeadroom(flags);
+-    W32(a[1], obj);
++    W32(out, obj);
+     return 0;
+ }
+ 
++HLE_STDCALL(DirectSoundCreateStream, 2) { return CreateStream(a[0], a[1]); }
++
++// IDirectSound::CreateSoundStream(this, desc, stream, outer): the XACT engine creates its streams through it
++HLE_STDCALL(IDirectSound_CreateSoundStream, 4) {
++    return CreateStream(a[1], a[2]);
++}
++
+ #define STREAM(name, nargs)                                     \
+     static uint32_t str_##name(Voice& v, const Args& a);        \
+     HLE_STDCALL(CDirectSoundStream_##name, nargs) {             \
+diff --git a/runtime/xdk/hle.h b/runtime/xdk/hle.h
+index bd00965..6654bb4 100644
+--- a/runtime/xdk/hle.h
++++ b/runtime/xdk/hle.h
+@@ -95,10 +95,14 @@ inline uint32_t Call(X86Context& ctx, uint32_t fn, const Map& m, std::initialize
+     static_assert(counted, "[abi] " text " does not have the argument count of the function"); \
+     using A = std::conditional_t<S::map.mapped, ::hle::Args<S>, ::kernel::Args>;
+ 
++// run at the start of every HLE body; a source file may redefine it for the functions it defines after that
++#define HLE_BEFORE()
++
+ #define HLE_BODY_(fn, guest, A, pops)                    \
+     static uint32_t fn(X86Context& ctx, const A& a);     \
+     X86_FUNC(guest) {                                    \
+         (void)base;                                      \
++        HLE_BEFORE();                                    \
+         A args{ctx};                                     \
+         uint32_t r = fn(ctx, args);                      \
+         ::kernel::Return(ctx, r, pops);                  \
+diff --git a/tools/recomp/codegen_emit.cpp b/tools/recomp/codegen_emit.cpp
+index dadfc8e..ed47c3c 100644
+--- a/tools/recomp/codegen_emit.cpp
++++ b/tools/recomp/codegen_emit.cpp
+@@ -205,7 +205,25 @@ bool CodeGen::Run() {
+     // symbols the host binds to by name; one missing from this image gets a placeholder address whose
+     // recompiled body traps, so the host override still links
+     std::string syms = "#pragma once\n";
+-    syms += F("#define IMAGE_XBE \"%s\"\n", fs::path(an_.cfg.xbe_path).filename().string().c_str());
++    // the xbe's path under assets, folders joined by '\' as on the disc: an image in a folder of the disc
++    // (a title's second xbe) keeps that folder, which the D: mapping and the launch lookups need
++    {
++        std::string rel = fs::path(an_.cfg.xbe_path).filename().string();
++        std::vector<std::string> parts;
++        bool under = false;
++        for (auto& part : fs::path(an_.cfg.xbe_path)) {
++            std::string s = part.string();
++            if (under) parts.push_back(s);
++            std::string low = s;
++            for (char& c : low) c = char(std::tolower(uint8_t(c)));
++            if (low == "assets") under = true, parts.clear();
++        }
++        if (!parts.empty()) {
++            rel.clear();
++            for (auto& s : parts) rel += (rel.empty() ? "" : "\\\\") + s;
++        }
++        syms += F("#define IMAGE_XBE \"%s\"\n", rel.c_str());
++    }
+     std::vector<uint32_t> absent;
+     for (auto& [name, va] : an_.cfg.symbols) {
+         uint32_t a = va ? va : 0xFFFF0000u + uint32_t(absent.size());
