@@ -36,8 +36,9 @@ my part of it. If you make something better, I'd genuinely love to see it.
 - **No game files are included, and none will ever be provided.** You need your own copy of *Battlefield 2: Modern
   Combat* for the original Xbox (USA version), dumped from a disc you own. Please don't ask for game files, and
   don't share them in issues or discussions.
-- **Offline only.** Online play, multiplayer and any connection to EA's or anyone else's servers are not supported
-  and not planned. The campaign and challenge modes are what this port is for.
+- **Offline only.** The campaign and challenge modes are what this port is for. The multiplayer menu opens, but it
+  stops at its Xbox Live sign-in screen (see [Multiplayer](#multiplayer)). Online play and any connection to EA's or
+  anyone else's servers are not supported and not planned.
 - **Unofficial.** This project is not affiliated with, endorsed by or connected to Electronic Arts, DICE, Microsoft
   or NVIDIA. *Battlefield* and *Battlefield 2: Modern Combat* are trademarks of Electronic Arts Inc. All other
   trademarks belong to their owners.
@@ -71,7 +72,8 @@ laptops, 16:9, 16:10 and 4K screens, Steam Deck and Linux. Reports from other se
 1. Download the latest zip from **[Releases](../../releases)** and unzip it into a new, empty folder.
 2. Put your game in the `assets` folder, either as:
    - the disc image (`.iso`), **or**
-   - `default.xbe` together with all the `.viv` files and folders that sit beside it on the disc.
+   - `default.xbe` together with all the `.viv` files and folders that sit beside it on the disc, including the
+     `bf2mc_mp` folder, which holds the multiplayer image.
 3. Run `BF2MC.exe`.
 
 **The first launch takes a while (roughly 20–60 seconds).** The exe builds the game code from *your* copy of the
@@ -201,12 +203,33 @@ Only 3440×1440 (21:9) has been tested properly. This is what to expect elsewher
 
 ---
 
+## Multiplayer
+
+On the Xbox, multiplayer is a separate program on the disc (`bf2mc_mp\default.xbe`). This port builds it too, as
+`BF2MC_MP.exe`, but you don't start it yourself:
+
+1. Start `BF2MC.exe` as usual.
+2. Choose **Xbox Live** in the main menu. The game switches over to the multiplayer program, shows a *Battlefield 2*
+   splash for 20–30 seconds, then opens the **Sign In** screen.
+3. Press **B** (Escape) and choose **Play Offline** to switch back to single player.
+
+**That's as far as it goes.** The Xbox version's multiplayer only ever ran over Xbox Live, which shut down for
+original Xbox games in 2010. It has no System Link or LAN mode to fall back on, and there's no account to sign in
+with, so you can't get past the Sign In screen. Getting further would need a replacement for Xbox Live and EA's
+servers, which isn't planned. There are no bots either: the multiplayer program has no AI.
+
+In the multiplayer menus, use the arrow keys, Enter (A) and Escape (B), or a controller. If you leave the menu idle,
+the attract video plays with sound but no picture.
+
+---
+
 ## Known issues
 
 This is a beta. These are known, and most of them are rough edges rather than bugs that stop you playing:
 
 **General**
-- Offline single player only (campaign and challenges). Online and multiplayer don't work and aren't planned.
+- Offline single player only (campaign and challenges). The multiplayer menu opens but stops at Xbox Live sign-in;
+  online play isn't planned. See [Multiplayer](#multiplayer).
 - The first launch of each release takes 20–60 seconds while it builds the game code.
 - The pause before the HQ mission briefing can't be skipped.
 - Only the USA version of the game is supported.
