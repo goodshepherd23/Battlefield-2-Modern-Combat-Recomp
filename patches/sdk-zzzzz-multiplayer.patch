@@ -1,5 +1,5 @@
 diff --git a/runtime/app/game_code.cpp b/runtime/app/game_code.cpp
-index 0582ed9..e210c33 100644
+index 0582ed9..d2e6674 100644
 --- a/runtime/app/game_code.cpp
 +++ b/runtime/app/game_code.cpp
 @@ -94,7 +94,14 @@ fs::path ConfigFor(const std::string& xbe) {
@@ -18,11 +18,33 @@ index 0582ed9..e210c33 100644
          } catch (const toml::parse_error&) {
          }
      }
+@@ -299,8 +306,11 @@ bool Translate(std::vector<Target>& targets, Processes& run) {
+     std::vector<HANDLE> processes;
+     for (Target& target : targets) {
+         fs::path work = WorkDir(*target.image);
+-        fs::path xbe = work / target.image->xbe;
+-        std::ofstream(xbe, std::ios::binary).write(reinterpret_cast<const char*>(target.xbe.data()), target.xbe.size());
++        // by its file name alone: an image in a disc folder (bf2mc_mp\default.xbe) has no such folder in its work folder
++        fs::path xbe = work / fs::path(target.image->xbe).filename();
++        if (!std::ofstream(xbe, std::ios::binary)
++                 .write(reinterpret_cast<const char*>(target.xbe.data()), target.xbe.size()))
++            return RecordFailure(L"The game files could not be written to the compiler folder.");
+         std::wstring command = Quote(CompilerDir() / "xbe_recomp.exe") + L" " + Quote(target.image->config);
+         command += L" " + Quote(xbe) + L" " + Quote(work) + L" --xdk " + Quote(CompilerDir() / "xdk");
+         HANDLE process = run.Start(command, work);
 diff --git a/runtime/kernel/boot.cpp b/runtime/kernel/boot.cpp
-index 5cfc290..6a1c487 100644
+index 5cfc290..c3fdf23 100644
 --- a/runtime/kernel/boot.cpp
 +++ b/runtime/kernel/boot.cpp
-@@ -156,14 +156,14 @@ bool Boot(std::vector<uint8_t> xbe, const std::string& xbe_name, const std::stri
+@@ -143,6 +143,7 @@ bool Boot(std::vector<uint8_t> xbe, const std::string& xbe_name, const std::stri
+         lf.close();
+         std::remove(g_launch_file.c_str());
+         W32(g_launch_data_page_va, page);
++        SetImageFileName(ReadCString(page + 8, 64));
+         LOGI("boot: launch data from the previous run, type %u", R32(page));
+         LoadPersistedDisplay();
+     }
+@@ -156,14 +157,14 @@ bool Boot(std::vector<uint8_t> xbe, const std::string& xbe_name, const std::stri
  }
  
  const char* ImageExe(std::string xbe_path) {
@@ -39,8 +61,20 @@ index 5cfc290..6a1c487 100644
              return exe;
      }
      return nullptr;
+diff --git a/runtime/kernel/kernel.h b/runtime/kernel/kernel.h
+index 6e12a39..a92e3d6 100644
+--- a/runtime/kernel/kernel.h
++++ b/runtime/kernel/kernel.h
+@@ -165,6 +165,7 @@ ThreadRef CurrentRef();
+ void StartHostThread(const char* name, std::function<void(X86Context&)> fn);
+ void RunDpcs(X86Context& ctx);
+ void InitKernelData();
++void SetImageFileName(const std::string& path);
+ void LogGuestStack(X86Context& ctx, int words);
+ X86Context& CurrentContext();
+ ThreadRef CreateThread(uint32_t stack_size, uint32_t tls_size, uint32_t system_routine, uint32_t start_routine,
 diff --git a/runtime/kernel/xboxkrnl.cpp b/runtime/kernel/xboxkrnl.cpp
-index bec6e36..5f90591 100644
+index bec6e36..7fd9a57 100644
 --- a/runtime/kernel/xboxkrnl.cpp
 +++ b/runtime/kernel/xboxkrnl.cpp
 @@ -5,6 +5,7 @@
@@ -51,7 +85,21 @@ index bec6e36..5f90591 100644
  #include "kernel/crypto.h"
  #include "kernel/exports.h"
  #include "xbe/xbe.h"
-@@ -91,7 +92,8 @@ void InitKernelData() {
+@@ -78,6 +79,13 @@ uint64_t InterruptTime() {
+ uint32_t g_tick_count_va = 0;
+ uint32_t g_launch_data_page_va = 0;
+ 
++// A quick reboot boots the image named in the launch data, and the kernel names it the same way: the path keeps the
++// ';' that tells the new title's XAPI where D: is (\Device\CdRom0;bf2mc_mp\default.xbe has D: at the disc's root).
++void SetImageFileName(const std::string& path) {
++    if (path.empty() || path.size() >= 64) return;
++    PutAnsi(DataAddress(326), path.c_str());
++}
++
+ void InitKernelData() {
+     g_tick_count_va = DataAddress(156);
+     g_launch_data_page_va = DataAddress(164);
+@@ -91,7 +99,8 @@ void InitKernelData() {
      W16(ver + 2, 0);
      W16(ver + 4, 5838);
      W16(ver + 6, 1);
