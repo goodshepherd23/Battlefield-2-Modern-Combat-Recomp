@@ -262,6 +262,10 @@ void DrawRows() {
     changed |= Flag("Invert mouse Y", game::g_mouse_invert);
     changed |= Flag("Weapon recoil", game::g_weapon_recoil);
 
+    Heading("MULTIPLAYER");
+    changed |= StepNumber("Bots, from the next match", game::g_bots, 0, 15, 1,
+                          game::g_bots ? std::to_string(game::g_bots) : std::string("NONE"));
+
     Heading("CHEATS");
     changed |= Flag("Infinite health", game::g_cheat_health);
     changed |= Flag("Infinite ammo", game::g_cheat_ammo);

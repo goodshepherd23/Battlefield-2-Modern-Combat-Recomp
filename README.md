@@ -7,7 +7,7 @@ The game's original Xbox code is statically recompiled into a native Windows pro
 recompiling the code, running the Xbox kernel, Direct3D, audio and input on a PC. Everything here is a game-specific
 layer on top of it. See [CREDITS.md](CREDITS.md).
 
-> **This is a rough beta and an offline-only, single-player port.** Expect bugs. Read
+> **This is a rough beta and an offline-only port.** Expect bugs. Read
 > [Known issues](#known-issues) before playing.
 
 ## A note from the author
@@ -36,8 +36,8 @@ my part of it. If you make something better, I'd genuinely love to see it.
 - **No game files are included, and none will ever be provided.** You need your own copy of *Battlefield 2: Modern
   Combat* for the original Xbox (USA version), dumped from a disc you own. Please don't ask for game files, and
   don't share them in issues or discussions.
-- **Offline only.** The campaign and challenge modes are what this port is for. The multiplayer menu opens, but it
-  stops at its Xbox Live sign-in screen (see [Multiplayer](#multiplayer)). Online play and any connection to EA's or
+- **Offline only.** The campaign and challenge modes are what this port is for, with one multiplayer map to play
+  against bots (see [Multiplayer](#multiplayer)). Online play and any connection to EA's or
   anyone else's servers are not supported and not planned.
 - **Unofficial.** This project is not affiliated with, endorsed by or connected to Electronic Arts, DICE, Microsoft
   or NVIDIA. *Battlefield* and *Battlefield 2: Modern Combat* are trademarks of Electronic Arts Inc. All other
@@ -182,6 +182,7 @@ buttons.
 | **ADS sensitivity** | Mouse sensitivity while aiming down sights, separate from hipfire |
 | **Invert mouse Y** | |
 | **Weapon recoil** | On: the game's camera kick while firing comes through. Off: dead-steady aim |
+| **Bots, from the next match** | How many bots play in multiplayer, 0–15 |
 | **Keyboard and mouse** | Rebind every action. *Reset keys to defaults* restores them |
 | **Skip intros** | Straight to the menu, with no logo screens or intro movie |
 | **Texture replacement / dumping** | For texture packs and texture modding |
@@ -205,21 +206,29 @@ Only 3440×1440 (21:9) has been tested properly. This is what to expect elsewher
 
 ## Multiplayer
 
-On the Xbox, multiplayer is a separate program on the disc (`bf2mc_mp\default.xbe`). This port builds it too, as
-`BF2MC_MP.exe`, but you don't start it yourself:
+Online play is gone: the Xbox version only ever ran over Xbox Live, which shut down for original Xbox games in 2010.
+Instead, this port lets you play a **Conquest match against bots**, offline, on your own PC.
 
 1. Start `BF2MC.exe` as usual.
-2. Choose **Xbox Live** in the main menu. The game switches over to the multiplayer program, shows a *Battlefield 2*
-   splash for 20–30 seconds, then opens the **Sign In** screen.
-3. Press **B** (Escape) and choose **Play Offline** to switch back to single player.
+2. Choose **Xbox Live** in the main menu. The game switches over to its multiplayer program (`BF2MC_MP.exe`, which you
+   don't start yourself) and goes straight into a match.
+3. Pick a team, a kit and a spawn point.
 
-**That's as far as it goes.** The Xbox version's multiplayer only ever ran over Xbox Live, which shut down for
-original Xbox games in 2010. It has no System Link or LAN mode to fall back on, and there's no account to sign in
-with, so you can't get past the Sign In screen. Getting further would need a replacement for Xbox Live and EA's
-servers, which isn't planned. There are no bots either: the multiplayer program has no AI.
+Set the number of bots (0 to 15, 15 by default) in **F10 → Multiplayer**. It counts from the next match. With 0 there
+is no match, and you get the game's own sign-in screen.
 
-In the multiplayer menus, use the arrow keys, Enter (A) and Escape (B), or a controller. If you leave the menu idle,
-the attract video plays with sound but no picture.
+- **The rules:** hold the flags. Each side starts with 100 tickets and loses one for every death, and more while the
+  other side holds more flags. The side that runs out loses, and the next round starts by itself.
+- **The bots** take and defend flags, fight each other and you, reload, throw grenades and come back after they die.
+- **Leaving:** press Start (Esc), choose **Exit game** and then **Yes**. You're back at the game's main menu.
+
+**What's missing:** only the map **BackStab**, on foot. There are no vehicles, no Capture the Flag and no playing with
+other people, and your score isn't kept. The game was only ever the player's half of multiplayer, so the server and the
+bots are new, written for this port: how hard weapons hit and how fast flags fall are guesses, not the original's
+values.
+
+In the multiplayer menus, use the arrow keys, Enter (A) and Escape (B), or a controller. The controls in a match are the
+same as in single player.
 
 ---
 
@@ -228,8 +237,8 @@ the attract video plays with sound but no picture.
 This is a beta. These are known, and most of them are rough edges rather than bugs that stop you playing:
 
 **General**
-- Offline single player only (campaign and challenges). The multiplayer menu opens but stops at Xbox Live sign-in;
-  online play isn't planned. See [Multiplayer](#multiplayer).
+- Offline only. Multiplayer is one map against bots, on foot; online play isn't planned. See
+  [Multiplayer](#multiplayer).
 - The first launch of each release takes 20–60 seconds while it builds the game code.
 - The pause before the HQ mission briefing can't be skipped.
 - Only the USA version of the game is supported.

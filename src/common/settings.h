@@ -18,6 +18,7 @@ extern bool g_ultrawide;              // full window width past 16:9
 extern bool g_low_latency;            // the swap chain queues one frame; read when the renderer starts
 extern bool g_show_fps;
 extern bool g_weapon_recoil;
+extern uint32_t g_bots;      // multiplayer: how many bots play the local match, 0 none, the game's sign-in screen
 extern bool g_cheat_health;  // cheats (src/game/hooks.cpp): the player can't be hurt
 extern bool g_cheat_ammo;    // the player's clip refills on every shot
 extern bool g_cheat_clock;   // the mission time the results screen scores stands still
