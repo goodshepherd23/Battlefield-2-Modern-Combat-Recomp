@@ -262,6 +262,10 @@ void DrawRows() {
     changed |= Flag("Invert mouse Y", game::g_mouse_invert);
     changed |= Flag("Weapon recoil", game::g_weapon_recoil);
 
+    Heading("MULTIPLAYER");
+    changed |= StepNumber("Bots, from the next match", game::g_bots, 0, 15, 1,
+                          game::g_bots ? std::to_string(game::g_bots) : std::string("NONE"));
+
     Heading("KEYBOARD AND MOUSE  (CLICK AN ACTION, THEN PRESS ITS KEY)");
     for (int i = 0; i < game::kActionCount; i++) KeyRow(i);
     if (Row("Reset keys to defaults", "RESET")) {
