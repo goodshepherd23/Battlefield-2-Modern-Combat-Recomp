@@ -464,6 +464,23 @@ struct Vehicle {
     double taken_at = 0;    // when a bot last got in to drive, and where it stood then
     Vec3 taken_from;
     double shunned_until = 0;  // bots leave it alone: the last one couldn't get it anywhere
+    // a helicopter's flight
+    Vec3 vel;              // m/s
+    float rotor = 0;       // how fast the blades turn, 0..1 of full power
+    float ground = -1e9f;  // the top of what is under it, the water if that is higher
+    float blades = 0;      // the main rotor's angle
+    int flight = 0;        // 0 on the ground, 1 a bot pilot spinning up, 2 in the air
+    float orbit = 0;       // where it is on its circle round a flag
+    std::vector<Vec3> pods;  // its rocket pods, from its middle: x to its left, y up, z ahead
+    std::vector<int> pod_shots;  // rockets each pod has fired: the client replays the difference
+    int rocket_templ = -1, pod = 0;
+    double next_rocket = 0;
+    int prey = -1;         // the player it is after
+    double next_hunt = 0, prey_seen = -100;
+    Vec3 prey_was, prey_vel;  // where the prey was at the last look, and how it moves
+    double prey_was_at = 0;
+    Vec3 run_to;           // after a pass over its prey: out to here before it turns back
+    double run_until = 0;
     int shots = 0;        // rounds the driver's gun has fired: the client replays the difference
     bool human = false;   // the player has driven it: its gun's count is the client's
     int burst = 0;
@@ -646,6 +663,22 @@ public:
         if (gun.burst == 1 && gun.clip == 8) damage *= std::clamp(1.3f - d.Flat() / 40, 0.2f, 1.f);
         if (!to->bot) damage *= 0.6f;  // the player has no one to heal them
         Hurt(*to, from, damage, d * (1 / std::max(0.1f, d.Length())));
+    }
+    // A shot the client leaves to the server to fly (its missiles and rockets): the player's rockets, from a helicopter he
+    // flies, are launched here; his other weapons are noticed by the ammunition they use. The matrix is the pod's, its
+    // translation where the rocket starts; the velocity says which way.
+    void ClientRocket(uint32_t matrix, uint32_t velocity) {
+        if (!running_ || !matrix || players_.empty() || !players_[0].Alive() || ride_ != kDriving) return;
+        Player& me = players_[0];
+        Vehicle* v = me.body->vehicle;
+        if (!v || me.body->seat != 0 || !Aircraft(v->type) || v->rocket_templ < 0) return;
+        Vec3 from{RF(matrix + 0x30), RF(matrix + 0x34), RF(matrix + 0x38)};
+        if ((from - v->pos).Length() > 15) return;  // another helicopter's pod, a bot's shot shown
+        Vec3 dir = velocity ? Vec3{RF(velocity), RF(velocity + 4), RF(velocity + 8)} : Vec3{};
+        if (!(dir.Length() > 1)) dir = {RF(matrix + 0x20), RF(matrix + 0x24), RF(matrix + 0x28)};
+        dir = dir * (1 / std::max(0.001f, dir.Length()));
+        Pods pods = PodsOf(v->record);
+        Launch(kMissile, v->rocket_templ, me.slot, from + dir * 5, dir * 200, pods.damage, pods.radius, 0);
     }
     // The aim goes over the wire in steps of three degrees, too coarse to hit anything with. Here the game is told the rest.
     void ExactAim(uint32_t angles, uint32_t buffer) {
@@ -865,6 +898,7 @@ private:
         if (Vehicle* v = b.vehicle) {
             v->seats[size_t(b.seat)].rider = -1;
             if (b.seat == 0) v->speed = 0;
+            if (!v->parts.empty()) v->parts[0]->dirty |= 1;  // a last sample, still
         }
         if (Vehicle* c = p.mind.car) {
             if (c->claimed == p.slot) c->claimed = -1;
@@ -895,14 +929,16 @@ private:
         Body& b = *p.body;
         if (m.car || m.flag < 0 || now < m.next_car || (m.target >= 0 && now - m.last_seen < 2)) return;
         m.next_car = now + 3;
-        if ((flags_[size_t(m.flag)].pos - b.pos).Flat() < 140) return;  // near enough to walk
+        bool walk = (flags_[size_t(m.flag)].pos - b.pos).Flat() < 140;  // near enough to walk
         Vehicle* best = nullptr;
-        float nearest = 50;
+        float nearest = 1e9f;
         for (auto& owned : vehicles_) {
             Vehicle& v = *owned;
-            if (!Drivable(v) || v.team != p.team || v.seats[0].rider >= 0 || v.claimed >= 0 || now < v.shunned_until) continue;
+            if (v.team != p.team || v.seats.empty() || v.seats[0].rider >= 0 || v.claimed >= 0 || now < v.shunned_until) continue;
+            bool air = Flyable(v);  // a helicopter standing near is always worth taking
+            if (!air && (walk || !Drivable(v))) continue;
             float d = (v.pos - b.pos).Flat();
-            if (d < nearest) nearest = d, best = &v;
+            if (d < (air ? 70.f : 50.f) && d - (air ? 40.f : 0.f) < nearest) nearest = d - (air ? 40.f : 0.f), best = &v;
         }
         if (!best) return;
         best->claimed = p.slot, m.car = best, m.car_seat = 0, m.car_until = now + 35;
@@ -934,24 +970,26 @@ private:
             m.car = nullptr, m.car_seat = 0;
             return false;
         }
-        if (!Drivable(v) || v.seats[0].rider >= 0 || (m.target >= 0 && now - m.last_seen < 0.5)) {
+        bool air = Aircraft(v.type);
+        if (!(air ? Flyable(v) : Drivable(v)) || v.seats[0].rider >= 0 || (m.target >= 0 && now - m.last_seen < 0.5)) {
             v.claimed = -1, m.car = nullptr, m.next_car = now + 10;
             if (m.flag >= 0) m.goal = flags_[size_t(m.flag)].pos, m.path.clear(), m.wants_path = true;
             else ChooseFlag(p, now);
             return true;
         }
         if (now > m.car_until) {  // it is taking too long
+            if (air) v.shunned_until = now + 120;  // likely out of reach on foot
             v.claimed = -1, m.car = nullptr, m.next_car = now + 15;
             ChooseFlag(p, now);
             return true;
         }
-        if ((v.pos - b.pos).Flat() > 4.5f) {  // walking there along the path
+        if ((v.pos - b.pos).Flat() > (air ? 7.f : 4.5f)) {  // walking there along the path
             if ((m.goal - v.pos).Flat() > 3) m.goal = v.pos, m.path.clear(), m.wants_path = true;
             return true;
         }
         v.claimed = -1, m.car = nullptr;
         ChooseFlag(p, now);
-        if (m.flag < 0 || (flags_[size_t(m.flag)].pos - b.pos).Flat() < 100) {  // no need now
+        if (!air && (m.flag < 0 || (flags_[size_t(m.flag)].pos - b.pos).Flat() < 100)) {  // no need now
             m.next_car = now + 20;
             return true;
         }
@@ -960,6 +998,11 @@ private:
         b.vehicle = &v, b.seat = 0, b.seated = false, b.vel = {}, b.pos = v.pos;
         v.taken_at = now, v.taken_from = v.pos;
         b.ghost->dirty |= 4;
+        if (air) {  // a pilot flies alone, and needs no way over the ground
+            v.flight = 1, v.vel = {}, v.prey = -1, v.run_until = 0;
+            m.wants_path = false, m.path.clear();
+            return false;
+        }
         m.car_stuck = 0, m.car_best = (flags_[size_t(m.flag)].pos - v.pos).Flat();
         Recruit(p, v, now);
         m.goal = flags_[size_t(m.flag)].pos, m.path.clear(), m.wants_path = true;  // a path wide enough for it
@@ -992,6 +1035,10 @@ private:
         Mind& m = p.mind;
         Body& b = *p.body;
         Vehicle& v = *b.vehicle;
+        if (Aircraft(v.type) && b.seat == 0) {
+            Fly(p, now, dt);
+            return;
+        }
         if (b.seat != 0) {  // riding: out when the driver is
             b.pos = v.pos;
             if (b.seated && (v.seats[0].rider < 0 || v.health <= 0)) GetOutBot(p, now);
@@ -1093,6 +1140,197 @@ private:
         b.ghost->dirty |= 4;
     }
 
+    // ---- helicopters
+    bool Flyable(const Vehicle& v) const {
+        return v.obj && v.health > 0 && !v.gone && Aircraft(v.type) && v.flight == 0 && !v.seats.empty() && !v.seats[0].open &&
+               Empty(v) && link.Known(v.seats[0].sim);
+    }
+    // the top of whatever is under a point: the ground, a roof, the water; false off the edge of the map
+    bool Floor(float x, float z, float& y) {
+        Guest::Hit h = guest.Ray({x, 350, z}, {x, -150, z}, 1 | 2);
+        if (!h.hit) return false;
+        y = std::max(h.at.y, nav.water);
+        return true;
+    }
+    static float AirSpeed(int type) { return type == 9 ? 40.f : 34.f; }  // the Littlebird is quicker
+    Vec3 PreyAt(const Player& o) const { return o.body->vehicle ? o.body->vehicle->pos : o.body->pos; }
+    Vec3 Middle() const {
+        Vec3 sum{};
+        for (const Flag& f : flags_) sum = sum + f.pos;
+        return flags_.empty() ? sum : sum * (1.f / float(flags_.size()));
+    }
+
+    // A bot pilot: up once the blades are turning, then over the ground at a safe height to its flag, round it, and
+    // down on anyone of the other side it sees there with rockets, in passes.
+    void Fly(Player& p, double now, float dt) {
+        Mind& m = p.mind;
+        Body& b = *p.body;
+        Vehicle& v = *b.vehicle;
+        if (!b.seated) return;  // the client has not put him in the seat yet
+        v.rotor = std::min(1.f, v.rotor + dt / 4);
+        Spin(v, dt);
+        if (v.flight == 1) {
+            if (float y; Floor(v.pos.x, v.pos.z, y)) v.ground = y;
+            if (v.rotor >= 1) v.flight = 2, v.vel = {0, 3, 0};
+            if (!v.parts.empty()) v.parts[0]->dirty |= 1;
+            b.pos = v.pos, b.vel = {};
+            b.ghost->dirty |= 4;
+            return;
+        }
+        if (m.flag < 0 || now > m.flag_until) ChooseFlag(p, now);
+        m.wants_path = false, m.path.clear();
+        Hunt(p, v, now);
+        Player* prey = v.prey >= 0 && players_[size_t(v.prey)].Alive() ? &players_[size_t(v.prey)] : nullptr;
+        Vec3 dest = m.flag >= 0 ? flags_[size_t(m.flag)].pos : Middle();
+        Vec3 heading{std::sin(v.yaw), 0, std::cos(v.yaw)};
+        float speed = AirSpeed(v.type), above = 30, low = 0;  // low: a height kept over the prey
+        bool face = false;
+        Vec3 look;
+        if (now < v.run_until) {  // out past the prey after a pass, to come round again
+            dest = v.run_to;
+            if ((dest - v.pos).Flat() < 30) v.run_until = 0;
+        } else if (prey) {
+            Vec3 at = PreyAt(*prey);
+            float far = (at - v.pos).Flat();
+            if (far < 60) {  // too close to shoot at: on past it
+                float y;
+                v.run_to = at + heading * 180;
+                if (!Floor(v.run_to.x, v.run_to.z, y)) v.run_to = at + (Middle() - at) * (180 / std::max(1.f, (Middle() - at).Flat()));
+                v.run_until = now + 10;
+                dest = v.run_to;
+            } else {
+                dest = at;
+                if (far < 250) speed = std::clamp(far * 0.12f, 10.f, 24.f), face = true, look = at, low = at.y + 26;
+            }
+        } else if ((dest - v.pos).Flat() < 90) {  // round the flag
+            v.orbit += dt * 0.2f;
+            dest = dest + Vec3{std::sin(v.orbit) * 75, 0, std::cos(v.orbit) * 75};
+            speed *= 0.55f;
+        }
+        Vec3 to = dest - v.pos;
+        to.y = 0;
+        float far = to.Flat();
+        Vec3 want = far > 1 ? to * (std::min(speed, far * 0.45f + 2) / far) : Vec3{};
+        // the height: over whatever is under the way ahead
+        float ground = v.pos.y - 30, y;
+        bool edge = false;
+        if (Floor(v.pos.x, v.pos.z, y)) ground = y;
+        v.ground = ground;
+        float floor = ground;
+        for (float t : {1.5f, 3.f, 5.f}) {
+            Vec3 a = v.pos + Vec3{v.vel.x, 0, v.vel.z} * t;
+            if (Floor(a.x, a.z, y)) floor = std::max(floor, y);
+            else edge = true;
+        }
+        if (edge) {  // the map ends ahead: back toward the middle
+            Vec3 in = Middle() - v.pos;
+            in.y = 0;
+            want = in * (speed * 0.6f / std::max(1.f, in.Flat()));
+            face = false;
+        }
+        float aim = std::max(floor + above, low);
+        Vec3 flat{v.vel.x, 0, v.vel.z};
+        float moving = flat.Flat();
+        if (moving > 2) {  // something in the way ahead: up, and slow down
+            Guest::Hit h = guest.Ray(v.pos, v.pos + flat * ((moving * 2.5f + 15) / moving), 1 | 2);
+            if (h.hit) aim = std::max(aim, v.pos.y + 20), want = want * 0.2f;
+        }
+        want.y = std::clamp((aim - v.pos.y) * 0.6f, -5.f, 8.f);
+        if (v.pos.y < ground + 6) want.y = std::max(want.y, 4.f);
+        Vec3 dv = want - v.vel, dh{dv.x, 0, dv.z};
+        float most = 7 * dt;
+        if (dh.Flat() > most) dh = dh * (most / dh.Flat());
+        Vec3 before = v.vel;
+        v.vel = {v.vel.x + dh.x, v.vel.y + std::clamp(dv.y, -6 * dt, 6 * dt), v.vel.z + dh.z};
+        Vec3 next = v.pos + v.vel * dt;
+        // never through anything: stop, and up
+        Vec3 step = next - v.pos;
+        float length = step.Length();
+        if (length > 0.01f && guest.Ray(v.pos, next + step * (4 / length), 1 | 2).hit) v.vel = {0, 4, 0}, next = v.pos + Vec3{0, 4 * dt, 0};
+        // the nose: at the prey while shooting, else the way it flies
+        float yaw = v.yaw;
+        if (face) yaw = std::atan2(look.x - v.pos.x, look.z - v.pos.z);
+        else if (moving > 4) yaw = std::atan2(v.vel.x, v.vel.z);
+        else if (far > 1) yaw = std::atan2(to.x, to.z);
+        float turn = std::clamp(Turn(yaw - v.yaw), -1.1f * dt, 1.1f * dt);
+        v.yaw = Turn(v.yaw + turn);
+        // leaning: nose down to speed up and the faster it goes, over into a turn
+        Vec3 f{std::sin(v.yaw), 0, std::cos(v.yaw)};
+        float ahead = v.vel.x * f.x + v.vel.z * f.z, push = ((v.vel.x - before.x) * f.x + (v.vel.z - before.z) * f.z) / std::max(dt, 0.001f);
+        float pitch = kNoseDown * std::clamp(0.008f * ahead + 0.03f * push, -0.3f, 0.32f);
+        float roll = kBankLeft * std::clamp(turn / std::max(dt, 0.001f) * moving * 0.035f, -0.5f, 0.5f);
+        v.pitch += std::clamp(pitch - v.pitch, -0.9f * dt, 0.9f * dt);
+        v.roll += std::clamp(roll - v.roll, -1.2f * dt, 1.2f * dt);
+        v.pos = next;
+        Rockets(p, v, prey, now);
+        if (!v.parts.empty()) v.parts[0]->dirty |= 1;
+        b.pos = v.pos, b.vel = v.vel, b.yaw = Turn(-v.yaw);
+        b.ghost->dirty |= 4;
+    }
+    static constexpr float kNoseDown = 1, kBankLeft = -1;  // the signs of pitch and roll that tilt it so
+    void Spin(Vehicle& v, float dt) {  // the blades turn on
+        v.blades = Turn(v.blades + v.rotor * 450 * kRpm * dt);
+    }
+
+    // whom a pilot goes for: the nearest of the other side it can see, on foot or driving, not in the air
+    void Hunt(Player& p, Vehicle& v, double now) {
+        if (now < v.next_hunt) return;
+        v.next_hunt = now + 0.5;
+        float best = 1e9f;
+        int found = -1;
+        for (Player& o : players_) {
+            if (!o.Alive() || o.team == p.team || (o.body->vehicle && Aircraft(o.body->vehicle->type))) continue;
+            Vec3 at = PreyAt(o);
+            float far = (at - v.pos).Flat();
+            if (far > 320) continue;
+            float value = far * (o.slot == v.prey ? 0.6f : 1.f) * (o.body->vehicle ? 0.7f : 1.f);
+            if (value >= best) continue;
+            Guest::Hit h = guest.Ray(v.pos - Vec3{0, 1.5f, 0}, at + Vec3{0, 1.2f, 0}, 1 | 2);
+            if (h.hit && (h.at - at).Length() > 3) continue;
+            best = value, found = o.slot;
+        }
+        if (found >= 0) {
+            Vec3 at = PreyAt(players_[size_t(found)]);
+            v.prey_vel = found == v.prey && now - v.prey_was_at < 1.5 ? (at - v.prey_was) * (1 / float(now - v.prey_was_at)) : Vec3{};
+            if (v.prey_vel.Length() > 30) v.prey_vel = {};
+            v.prey = found, v.prey_seen = now, v.prey_was = at, v.prey_was_at = now;
+        } else if (now - v.prey_seen > 4) {
+            v.prey = -1;
+        }
+    }
+
+    // a helicopter's rockets: how many a second its pods fire between them (the weapon router's rate), the damage and the
+    // reach of one's blast (the heavy pods of the Hind, the Black Hawk and the WZ-9, the light ones of the Littlebird)
+    struct Pods {
+        float rate, damage, radius;
+    };
+    static Pods PodsOf(const std::string& record) {
+        if (record.find("Littlebird") != std::string::npos) return {3, 60, 8};
+        if (record.find("Apache") != std::string::npos) return {2.5f, 90, 9};
+        if (record.find("Tiger") != std::string::npos) return {1, 90, 9};
+        return {1.5f, 110, 10};
+    }
+    // rockets from the pods in turn while the nose is on the prey
+    void Rockets(Player& p, Vehicle& v, Player* prey, double now) {
+        if (!prey || v.pods.empty() || v.rocket_templ < 0 || now < v.next_rocket || now < v.run_until || now - v.prey_seen > 0.6) return;
+        constexpr float kRocket = 200;  // m/s
+        Vec3 at = PreyAt(*prey), d = at - v.pos;
+        float flat = d.Flat(), far = d.Length();
+        if (flat < 60 || flat > 250) return;
+        if (std::fabs(Turn(std::atan2(d.x, d.z) - v.yaw)) > 0.1f + 8 / flat) return;
+        size_t k = size_t(v.pod++) % v.pods.size();
+        const Vec3& pod = v.pods[k];
+        Vec3 f{std::sin(v.yaw), 0, std::cos(v.yaw)}, left{f.z, 0, -f.x};
+        Vec3 from = v.pos + left * pod.x + Vec3{0, pod.y, 0} + f * pod.z;
+        Vec3 lead = v.prey_vel;  // as seen from here: the same for a bot and the player
+        Vec3 aim = at + lead * (far / kRocket) + Vec3{Random(-3, 3), 0.6f, Random(-3, 3)}, dir = aim - from;
+        dir = dir * (1 / std::max(0.1f, dir.Length()));
+        Pods pods = PodsOf(v.record);
+        Launch(kMissile, v.rocket_templ, p.slot, from + dir * 6, dir * kRocket, pods.damage, pods.radius, 0);  // clear of its own nose
+        v.pod_shots[k]++;
+        v.next_rocket = now + 1 / pods.rate;
+    }
+
     // The vehicle at a spot on the ground, tilted as the ground is.
     void Place(Vehicle& v, const Vec3& at) {
         constexpr uint32_t kGround = 1 | 2;  // the land and what is built on it, no vehicles or soldiers
@@ -1115,7 +1353,8 @@ private:
         Body& b = *p.body;
         Vehicle& v = *b.vehicle;
         v.seats[size_t(b.seat)].rider = -1;
-        if (b.seat == 0) v.speed = 0;
+        if (b.seat == 0 && !Aircraft(v.type)) v.speed = 0, v.vel = {};
+        if (!v.parts.empty()) v.parts[0]->dirty |= 1;  // a last sample, still
         Vec3 side{std::cos(v.yaw), 0, -std::sin(v.yaw)}, back{-std::sin(v.yaw), 0, -std::cos(v.yaw)};
         float out = b.seat % 2 ? -3.2f : 3.2f;
         b.pos = guest.Ground(v.pos + side * out + back * (float(b.seat / 2) * 2.5f) + Vec3{0, 2, 0}, 0);
@@ -1159,7 +1398,7 @@ private:
     void ReadVehicle(Vehicle& v) {
         uint32_t root = R32(v.obj + 0x100), m = Matrix(root);
         float x0 = RF(m), x1 = RF(m + 4), x2 = RF(m + 8), n1 = RF(m + 20), f1 = RF(m + 36);
-        v.yaw = std::atan2(-x2, x0), v.pitch = std::asin(std::clamp(x1, -1.f, 1.f)), v.roll = std::atan2(-f1, n1);
+        v.yaw = std::atan2(-x2, x0), v.roll = std::asin(std::clamp(x1, -1.f, 1.f)), v.pitch = std::atan2(-f1, n1);
         uint32_t actor = R32(root + 0x8C), body = actor ? R32(actor + 0xBC) : 0;
         v.pos = body ? Vec3{RF(body + 0x34), RF(body + 0x38), RF(body + 0x3C)} : Vec3{RF(m + 48), RF(m + 52), RF(m + 56)};
     }
@@ -1196,9 +1435,11 @@ private:
             break;
         case kDriving: {
             Vehicle& v = *b.vehicle;
-            ReadVehicle(v);
+            if (!v.seats[size_t(b.seat)].open) {  // at the controls: the client moves it (in a seat of his own he only rides)
+                ReadVehicle(v);
+                if (!v.parts.empty()) v.parts[0]->dirty |= 1;  // what the vehicle goes back to when the client lets go of it
+            }
             b.pos = v.pos;
-            if (!v.parts.empty()) v.parts[0]->dirty |= 1;  // what the vehicle goes back to when the client lets go of it
             if (pressed & kInteract) GetOut(me);
             break;
         }
@@ -1242,6 +1483,8 @@ private:
         for (size_t i = 0; i < best->seats.size(); i++) {
             Seat& seat = best->seats[i];
             if (seat.rider >= 0 || !link.Known(seat.sim)) continue;
+            // a seat at the controls of a helicopter a bot flies would hand the player the whole aircraft
+            if (Aircraft(best->type) && i > 0 && !seat.open && best->seats[0].rider >= 0) continue;
             seat.rider = me.slot;
             b.vehicle = best, b.seat = int(i), b.seated = false;
             b.ghost->dirty |= 4;
@@ -1424,7 +1667,9 @@ private:
         switch (type) {
         case 8: return 2.5f;   // a car
         case 5: return 1.6f;   // a 4x4
-        case 9: case 0xA: case 0xB: case 0xC: return 0.8f;  // helicopters, boats
+        case 9: return 0.45f;  // the Littlebird
+        case 0xA: case 0xB: return 0.3f;  // helicopters, armoured
+        case 0xC: return 0.8f;  // a boat
         default: return 0.f;   // armour: bullets do nothing
         }
     }
@@ -1471,6 +1716,7 @@ private:
     void WreckVehicle(Vehicle& v, Player* by) {
         v.health = 0, v.speed = 0;
         v.ghost->dirty |= 1;
+        if (!v.parts.empty()) v.parts[0]->dirty |= 1;
         v.wreck_until = Now() + 12;
         for (Seat& seat : v.seats)
             if (seat.rider >= 0) {
@@ -1500,6 +1746,7 @@ private:
         v.gone = false, v.respawn_at = 0;
         v.health = 100, v.speed = 0, v.fall = 0;
         v.shots = 0, v.burst = 0, v.next_shot = 0, v.stuck_since = 0, v.reverse_until = 0, v.wait_until = 0, v.human = false, v.shunned_until = 0;
+        v.vel = {}, v.rotor = 0, v.blades = 0, v.flight = 0, v.next_rocket = 0, v.prey = -1, v.run_until = 0;
         v.pos = v.home, v.yaw = v.home_yaw, v.pitch = v.roll = 0;
         MakeVehicleGhost(v);
     }
@@ -1521,12 +1768,15 @@ private:
                 if (now > v.respawn_at && clear) RespawnVehicle(v);
                 continue;
             }
-            if (!v.built || v.health <= 0) continue;
+            if (!v.built) continue;
+            bool empty = Empty(v);
+            if (Aircraft(v.type) && (v.seats.empty() || v.seats[0].rider < 0 || v.health <= 0)) Drop(v, dt);  // nobody at the controls
+            else if (Aircraft(v.type) && v.seats[0].rider == 0 && !players_[0].bot) v.rotor = std::min(1.f, v.rotor + dt / 4), Spin(v, dt);  // the player flies it
+            if (v.health <= 0) continue;
             if (v.type != 0xC && !Aircraft(v.type) && v.pos.y < nav.water - 1.2f) {  // drowned
                 WreckVehicle(v, nullptr);
                 continue;
             }
-            bool empty = Empty(v);
             // left far from home with nobody of its side near: back home after a while
             bool near = false;
             for (const Player& p : players_)
@@ -1541,20 +1791,33 @@ private:
             } else {
                 v.empty_since = 0;
             }
-            // an empty aircraft comes down; hard, it breaks
-            if (empty && Aircraft(v.type)) {
-                Guest::Hit h = guest.Ray(v.pos + Vec3{0, 0.5f, 0}, v.pos - Vec3{0, 200, 0}, 1 | 2);
-                float above = h.hit ? v.pos.y - h.at.y - v.rest : 0;
-                if (above > 0.3f) {
-                    v.fall += 9.8f * dt;
-                    v.pos.y -= std::min(above, v.fall * dt);
-                    if (!v.parts.empty()) v.parts[0]->dirty |= 1;
-                } else if (v.fall > 0) {
-                    if (v.fall > 14 || v.pos.y < nav.water - 1.2f) WreckVehicle(v, nullptr);
-                    v.fall = 0;
-                    Place(v, v.pos);
-                }
-            }
+        }
+    }
+
+    // An aircraft with nobody flying it, or wrecked, comes down: the blades slow, it drifts on a little and falls. If it
+    // hits hard, it breaks.
+    void Drop(Vehicle& v, float dt) {
+        float was = v.rotor;
+        v.rotor = std::max(0.f, v.rotor - dt / 8);
+        Spin(v, dt);
+        Guest::Hit h = guest.Ray(v.pos + Vec3{0, 0.5f, 0}, v.pos - Vec3{0, 200, 0}, 1 | 2);
+        if (h.hit) v.ground = std::max(h.at.y, nav.water);
+        float above = h.hit ? v.pos.y - h.at.y - v.rest : 0;
+        if (above > (v.flight ? 0.3f : 1.f)) {  // standing, it rests as Place put it: a little off a single ray down
+            v.fall += 9.8f * dt;
+            float keep = std::max(0.f, 1 - 0.6f * dt);
+            v.vel = {v.vel.x * keep, -v.fall, v.vel.z * keep};
+            Vec3 next = v.pos + Vec3{v.vel.x, 0, v.vel.z} * dt;
+            if (guest.Ray(v.pos, next, 1 | 2).hit) v.vel.x = v.vel.z = 0, next = v.pos;
+            next.y = v.pos.y - std::min(above, v.fall * dt);
+            v.pos = next, v.flight = 2;
+            if (!v.parts.empty()) v.parts[0]->dirty |= 1;
+        } else if (v.fall > 0 || v.flight) {
+            if (v.health > 0 && (v.fall > 14 || v.pos.y < nav.water - 1.2f)) WreckVehicle(v, nullptr);
+            v.fall = 0, v.vel = {}, v.flight = 0;
+            Place(v, v.pos);
+        } else if (was > 0 && !v.parts.empty()) {
+            v.parts[0]->dirty |= 1;  // the blades running down, and once more when they and the engine stop
         }
     }
 
@@ -1586,6 +1849,7 @@ private:
             if (!t.ok) continue;
             v->obj = net - 0x84;
             ReadSeats(*v);
+            if (Aircraft(v->type)) ReadPods(*v);
             for (size_t k = 0; k < t.units.size(); k++) {
                 uint8_t index = t.units[k];
                 bool root = k == 0;
@@ -1632,6 +1896,28 @@ private:
                 if (found >= 0) seat.part = int(k), seat.index = uint8_t(found);
             }
         }
+    }
+
+    // A helicopter's rocket pods: the weapons of the pilot's own part (not a gunner's turret) that fire missiles, and
+    // where each sits (the translation of the component's matrix).
+    void ReadPods(Vehicle& v) {
+        v.pods.clear(), v.pod_shots.clear(), v.rocket_templ = -1, v.pod = 0;
+        std::function<void(uint32_t)> walk = [&](uint32_t c) {
+            GhostType type{};
+            int templ = -1;
+            uint32_t effects = R32(c) == 0x42C4A0 ? R32(c + 0xE4) : 0, desc = effects ? R32(effects + 8) : 0;
+            if (desc && Projectile(desc, type, templ) && type == kMissile) {
+                v.pods.push_back({RF(c + 0xB4), RF(c + 0xB8), RF(c + 0xBC)}), v.pod_shots.push_back(0);
+                v.rocket_templ = templ;
+            }
+            for (uint32_t k = 0; k < R8(c + 0x74); k++) {
+                uint32_t ch = R32(R32(c + 0x70) + 4 * k);
+                uint8_t entry = R8(ch + 0x75);
+                if (entry != 0xFF && R32(R32(ch + 0x70) + 4 * entry)) continue;  // a part of its own: a gunner's
+                walk(ch);
+            }
+        };
+        walk(R32(v.obj + 0x100));
     }
 
     // a seat's ClientSimulation, once its part is known to the client
@@ -1684,30 +1970,73 @@ private:
         }
     }
 
+    // A world vector as the client reads it (16C27D): a bit for each part that is not zero, after the first of them the
+    // index of the width all of them have, and each a signed whole number of steps of 2^-prec.
+    static void Sparse(BitWriter& w, const Vec3& v, int prec) {
+        static constexpr int kWidth[7] = {1, 3, 5, 7, 9, 11, 13};
+        float scale = float(1 << prec);
+        int q[3] = {int(std::lround(v.x * scale)), int(std::lround(v.y * scale)), int(std::lround(v.z * scale))};
+        int most = std::max({std::abs(q[0]), std::abs(q[1]), std::abs(q[2])});
+        if (!most) return w.U(0, 3);
+        int i = 1;
+        while (i < 7 && most > (1 << (kWidth[i - 1] + prec - 1)) - 1) i++;
+        int n = kWidth[i - 1] + prec, hi = (1 << (n - 1)) - 1;
+        if (most > hi) return w.Rel(v);  // too big for any width: the plain floats
+        bool first = true;
+        for (int c : q) {
+            w.B(c != 0);
+            if (!c) continue;
+            if (first) w.U(uint32_t(i), 3), first = false;
+            w.U(uint32_t(c) & ((1u << n) - 1), n);
+        }
+    }
+    static constexpr float kRpm = 6.2831853f / 60;  // the client's rotor speeds are in rad/s, its limits in rpm
+    // how a vehicle moves, for the client to draw it smoothly between samples
+    static Vec3 Velocity(const Vehicle& v) {
+        if (Aircraft(v.type)) return v.vel;
+        return Vec3{std::sin(v.yaw), 0, std::cos(v.yaw)} * v.speed;
+    }
+
     // the root's motion data: every component in its walk writes its own part, in tree order
     void WritePose(BitWriter& w, const Vehicle& v) {
         const VehicleTree& t = trees_[v.templ];
         auto wheel = [&w] { w.B(false), w.B(true), w.U(0, 2), w.B(false); };  // no steering, off the ground, still
-        int weapon = 0;
+        int weapon = 0, rotor = 0;
         for (size_t i = 0; i < t.walk.size(); i++) {
             switch (t.walk[i]) {
-            case 0x4174F8:  // PhysicsBody
-                EulerQ(w, Turn(v.yaw), v.pitch, Turn(v.roll));
+            case 0x4174F8:  // PhysicsBody: heading, then about the side axis (nose down > 0), then about the long one
+                EulerQ(w, Turn(v.yaw), v.roll, Turn(v.pitch));
                 w.Pos(v.pos);
-                w.U(0, 3), w.U(0, 3);  // not moving, not turning
+                Sparse(w, Velocity(v), 5), w.U(0, 3);  // m/s; not turning
                 break;
             case 0x418250: wheel(); break;
             case 0x42AE28:
                 if (t.tracks[i]) wheel();
                 break;
-            case 0x42B728: w.B(false); break;                                // locking
-            case 0x42B830: w.B(false); break;                                // engine off
-            case 0x42BD60: w.U(0, 16), w.B(false), w.B(true), w.B(false); break;  // rotor still
+            case 0x42B728: w.B(false); break;  // locking
+            case 0x42B830:  // engine: running (its sound) and its rpm, 10000 at most
+                w.B(v.rotor > 0);
+                if (v.rotor > 0) w.Unorm((2000 + 7500 * v.rotor) / 10000, 16);
+                break;
+            case 0x42BD60: {  // rotor: the blades' angle, their speed; the first (the main one) blows dust up near the ground
+                float speed = v.rotor * 450 * kRpm, above = v.pos.y - v.ground;
+                bool dust = rotor++ == 0 && speed > 300 * kRpm && above < 15;
+                w.Snorm(v.blades / 3.1415927f, 16), w.Snorm(speed / 150000, 25);
+                w.B(dust);
+                if (dust) {
+                    bool water = v.ground <= nav.water;
+                    w.Unorm(1 - std::max(0.f, above) / 15, 6), w.B(water);
+                    if (!water) w.B(false), w.U(0, 8);  // straight up, the first kind of ground
+                }
+                break;
+            }
             case 0x42C0F8: w.B(false), w.B(false), w.B(true); break;             // wing
-            case 0x42C4A0:  // a weapon: the driver's is the first; its count of rounds, or idle
-                if (weapon++ == 0 && v.shots && !v.human) w.B(true), w.U(uint32_t(v.shots) & 63, 6), w.B(false), w.B(false);
+            case 0x42C4A0: {  // a weapon: a land vehicle's driver's is the first, a helicopter's pods are all of them; its count of rounds, or idle
+                int k = weapon++, shots = Aircraft(v.type) ? (size_t(k) < v.pod_shots.size() ? v.pod_shots[size_t(k)] : 0) : k == 0 ? v.shots : 0;
+                if (shots && !v.human) w.B(true), w.U(uint32_t(shots) & 63, 6), w.B(false), w.B(false);
                 else w.B(false), w.U(0, 2), w.B(false), w.B(false);
                 break;
+            }
             }
         }
     }
@@ -2364,6 +2693,13 @@ private:
         }
         players_[0].wants_spawn = false;
         watching_ = false, view_->dirty |= 1;
+        for (auto& owned : vehicles_) {  // the helicopters back on the ground at home, still
+            Vehicle& v = *owned;
+            if (!Aircraft(v.type) || v.gone || !v.built || v.health <= 0) continue;
+            v.flight = 0, v.vel = {}, v.fall = 0, v.rotor = 0, v.prey = -1, v.run_until = 0;
+            v.yaw = v.home_yaw;
+            Place(v, v.home);
+        }
         Menu(kMenuTeam);
     }
 
@@ -2532,7 +2868,7 @@ private:
             if (!o.Alive() || o.team == p.team) continue;
             Vec3 d = o.body->pos - b.pos;
             float flat = d.Flat();
-            if (flat > range) continue;
+            if (flat > range || (o.body->vehicle && Aircraft(o.body->vehicle->type) && flat > 90)) continue;  // a rifle is no use at a helicopter far off
             float off = std::fabs(Turn(std::atan2(-d.x, d.z) - b.yaw));
             if (off > 1.1f && flat > 12 && now - m.alarmed > 2 && !big) continue;
             float value = flat * (o.slot == m.target ? 0.6f : 1.f);
@@ -2869,6 +3205,12 @@ X86_FUNC(sub_00052B11) {
 
 // Bullets, anyone's: the client flies them all and only the server counts what they do. A bullet tells its owner which
 // soldier it hit (1212C4).
+X86_EXTERN_FUNC(__imp__sub_001D8631);
+X86_FUNC(sub_001D8631) {  // the shot a missile's description gives the client to fire: it does nothing (ret 20h)
+    if (match) match->ClientRocket(R32(ctx.esp + 8), R32(ctx.esp + 0x10));
+    __imp__sub_001D8631(ctx, base);
+}
+
 X86_EXTERN_FUNC(__imp__sub_001D9F10);
 X86_FUNC(sub_001D9F10) {
     if (match) match->Bullet(ctx.ecx, R32(ctx.esp + 16));
