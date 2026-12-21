@@ -23,6 +23,7 @@ bool g_show_fps = false;
 bool g_weapon_recoil = true;       // the game's kick up while firing the mouse (src/game/hooks.cpp)
 uint32_t g_reflex = 1;             // NVIDIA Reflex: 0 off, 1 on, 2 on + boost (patches/sdk-zzz-reflex.patch)
 uint32_t g_bots = 15;              // src/mp/bots.cpp
+uint32_t g_bots_map = 0;           // 0 every map in turn, else one map: its level index + 1
 bool g_motion_blur = true;         // the game's own blur and haze (patches/sdk-zzzz-ssao.patch)
 uint32_t g_ssao = 1;               // 0 off, 1 on, 2 strong (patches/sdk-zzzz-ssao.patch)
 uint32_t g_ssao_radius = 100;      // the occlusion's reach, hundredths of a world unit
@@ -183,6 +184,7 @@ const app::GameInfo app::kGame = {
                 {"mouse_invert", &game::g_mouse_invert, nullptr},
                 {"weapon_recoil", &game::g_weapon_recoil, nullptr},          // the kick up while firing             // mouse pitch the other way
                 {"bots", nullptr, &game::g_bots},                              // multiplayer: bots in the local match, 0 none
+                {"bots_map", nullptr, &game::g_bots_map},                      // 0 every map in turn, else level index + 1
                 {"key_forward", nullptr, &game::g_keys[game::kMoveForward]},  // keyboard and mouse bindings
                 {"key_back", nullptr, &game::g_keys[game::kMoveBack]},
                 {"key_left", nullptr, &game::g_keys[game::kMoveLeft]},

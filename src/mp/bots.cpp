@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <format>
 #include <map>
+#include <span>
 #include <memory>
 #include <random>
 #include <string>
@@ -24,6 +25,7 @@ using namespace kernel;
 namespace game {
 extern uint32_t g_play_buttons;  // the local player's input (controls.cpp)
 extern uint32_t g_bots;          // setting: how many bots, 0 no local match
+extern uint32_t g_bots_map;      // setting: 0 every map in turn, else one map, its level index + 1
 }
 
 namespace bots {
@@ -105,8 +107,9 @@ public:
         h.entity = R32(s + 0x48);
         return h;
     }
+    void NewLevel() { scratch_ = 0; }  // the last level's memory may be gone
     Vec3 Ground(Vec3 p, float up = 3) {
-        Hit h = Ray({p.x, p.y + up, p.z}, {p.x, p.y - 200, p.z});
+        Hit h = Ray({p.x, p.y + up, p.z}, {p.x, p.y - 400, p.z});
         if (h.hit) p.y = h.at.y;
         return p;
     }
@@ -163,6 +166,109 @@ struct Flag {
     Ghost *ghost = nullptr, *marker = nullptr;
 };
 
+// A map's flags, in the order team 1's base, its forward flag, the centre, team 0's forward flag, team 0's base. The
+// level files have none: the original server supplied them. These are chosen from each map's landmarks, not EA's.
+struct FlagSpot {
+    const char* name;
+    Vec3 pos;
+    int owner;  // -1 neutral
+    bool base;
+};
+struct LevelInfo {
+    const char* name;
+    std::vector<FlagSpot> flags;  // empty: not playable here
+};
+// by the game's level index
+const LevelInfo kLevels[] = {
+    {"Backstab", {{"US Base", {840.5f, 3.3f, 185.5f}, 1, true}, {"Trenches", {672.5f, 13.85f, 377.5f}, 1, false},
+                  {"Village", {521.5f, 8.5f, 511.5f}, -1, false}, {"Camo tent", {534.5f, 12.1f, 737.5f}, 0, false},
+                  {"MEC Base", {330.5f, 31.6f, 905.5f}, 0, true}}},
+    {"Deadly Pass",
+     {{"US Base", {90.5f, -29.44f, 521.5f}, 1, true},
+      {"West Ruins", {254.5f, -26.94f, 549.5f}, 1, false},
+      {"The Townhall", {512.5f, -21.88f, 500.5f}, -1, false},
+      {"East Ruins", {716.5f, -22.92f, 515.5f}, 0, false},
+      {"MEC Base", {949.5f, -28.99f, 509.5f}, 0, true}}},
+    {"Bridge Too Far",
+     {{"US Base", {250.5f, 0.97f, 572.5f}, 1, true},
+      {"Western Docks", {349.5f, 0.97f, 599.5f}, 1, false},
+      {"Overpass", {545.5f, 12.0f, 535.5f}, -1, false},
+      {"Eastern Container Area", {857.5f, 0.97f, 595.5f}, 0, false},
+      {"Chinese Base", {875.5f, 0.97f, 455.5f}, 0, true}}},
+    {"Dammage",
+     {{"US Base", {650.5f, 10.0f, 470.5f}, 1, true},
+      {"Collapsed Tunnel", {530.5f, 6.0f, 444.5f}, 1, false},
+      {"Dead End", {415.5f, 6.0f, 440.5f}, -1, false},
+      {"The Bridge", {318.5f, 6.96f, 590.5f}, 0, false},
+      {"Chinese Base", {226.5f, 6.92f, 694.5f}, 0, true}}},
+    {"Harbor Edge",
+     {{"US Base", {552.5f, -0.01f, 705.5f}, 1, true},
+      {"Docks", {560.5f, -0.01f, 585.5f}, 1, false},
+      {"Train Yard", {461.5f, -0.01f, 576.5f}, -1, false},
+      {"Busted Bus", {463.5f, -0.01f, 485.5f}, 0, false},
+      {"Chinese Base", {406.5f, 5.99f, 400.5f}, 0, true}}},
+    {"Honor",
+     {{"US Base", {245.5f, 30.53f, 735.5f}, 1, true},
+      {"Small Village", {357.5f, 14.5f, 588.5f}, 1, false},
+      {"River Bridge", {607.5f, 5.35f, 560.5f}, -1, false},
+      {"Ancient Temple", {529.5f, 21.17f, 326.5f}, 0, false},
+      {"Chinese Base", {679.5f, 21.46f, 190.5f}, 0, true}}},
+    {"Little Big Eye",
+     {{"US Base", {405.5f, 17.11f, 145.5f}, 1, true},
+      {"Small Village", {272.5f, 17.14f, 312.5f}, 1, false},
+      {"Crashsite Center", {440.5f, 16.25f, 615.5f}, -1, false},
+      {"Donkey Farm", {704.5f, 16.64f, 808.5f}, 0, false},
+      {"Chinese Base", {872.5f, 35.49f, 922.5f}, 0, true}}},
+    {"Missile Crisis",
+     {{"EU Base", {232.5f, 71.42f, 712.5f}, 1, true},
+      {"The Gate", {403.5f, 90.68f, 596.5f}, 1, false},
+      {"The Factory", {566.5f, 108.22f, 372.5f}, -1, false},
+      {"The Silo", {739.5f, 128.03f, 220.5f}, 0, false},
+      {"Chinese Base", {854.5f, 119.43f, 410.5f}, 0, true}}},
+    {"Cold Front",
+     {{"EU Base", {855.5f, 32.79f, 395.5f}, 1, true},
+      {"Ruins", {510.5f, 7.19f, 360.5f}, 1, false},
+      {"Vault 13", {222.5f, 24.58f, 388.5f}, -1, false},
+      {"Bunker Nest", {352.5f, 21.46f, 645.5f}, 0, false},
+      {"Chinese Base", {335.5f, 3.02f, 925.5f}, 0, true}}},
+    {"Russian Border",
+     {{"EU Base", {221.5f, -14.1f, 663.5f}, 1, true},
+      {"The Factory", {399.5f, 0.08f, 547.5f}, 1, false},
+      {"The Warehouse", {513.5f, 0.07f, 520.5f}, -1, false},
+      {"Train Yard", {651.5f, 0.1f, 407.5f}, 0, false},
+      {"Chinese Base", {794.5f, -16.7f, 391.5f}, 0, true}}},
+    {"Special Op",
+     {{"US Base", {471.5f, 8.33f, 555.5f}, 1, true},
+      {"The Crossing", {436.5f, 23.78f, 427.5f}, 1, false},
+      {"Hangar", {400.5f, 39.82f, 304.5f}, -1, false},
+      {"Loading Bay", {440.5f, 39.82f, 205.5f}, 0, false},
+      {"Chinese Base", {541.5f, 39.85f, 232.5f}, 0, true}}},
+    {"The Black Gold",
+     {{"US Base", {752.5f, 4.54f, 255.5f}, 1, true},
+      {"South Valley", {750.5f, 4.51f, 150.5f}, 1, false},
+      {"Valley Floor", {840.5f, 4.66f, 190.5f}, -1, false},
+      {"East Slope", {922.5f, 18.73f, 216.5f}, 0, false},
+      {"MEC Base", {928.5f, 15.54f, 124.5f}, 0, true}}},
+    {"The Nest",
+     {{"US Base", {171.5f, 26.77f, 451.5f}, 1, true},
+      {"The West Bridge", {419.5f, 29.41f, 534.5f}, 1, false},
+      {"Mosaic Square", {503.5f, 24.62f, 646.5f}, -1, false},
+      {"The East Bridge", {599.5f, 25.81f, 544.5f}, 0, false},
+      {"MEC Base", {835.5f, 30.57f, 429.5f}, 0, true}}},
+};
+constexpr int kLevelCount = int(std::size(kLevels));
+
+// the map after `level`: the one the setting names, or the next playable one in turn
+int NextLevel(int level) {
+    int fixed = int(game::g_bots_map) - 1;
+    if (fixed >= 0 && fixed < kLevelCount && !kLevels[fixed].flags.empty()) return fixed;
+    for (int i = 1; i <= kLevelCount; i++) {
+        int next = (level + i) % kLevelCount;
+        if (!kLevels[next].flags.empty()) return next;
+    }
+    return 0;
+}
+
 struct Corpse {
     std::shared_ptr<Body> body;
     double gone = 0;
@@ -190,6 +296,9 @@ public:
     int menu_kit = -1;  // the kit last picked in the kit menu
 
     bool Start() {
+        static int last = -1;
+        level_ = last = NextLevel(last);
+        LOGI("bots: the match is on %s", kLevels[level_].name);
         link.on_connected = [this] { link.Event(9); };
         link.on_closed = [this](const std::string& why) {
             LOGI("bots: connection closed, %s", why.c_str());
@@ -220,6 +329,7 @@ public:
             }
             Paths();
         }
+        if (changing_ && link.Empty()) changing_ = false, link.Event(9);
         link.Tick(now);
     }
 
@@ -346,6 +456,7 @@ private:
             auto it = std::find(sides.begin(), sides.end(), side);
             int team = int(it - sides.begin());
             if (it == sides.end()) sides.push_back(side);
+            if (team < 2) sides_[team] = side;
             kits_.push_back({int(i), team, name});
         }
     }
@@ -365,12 +476,13 @@ private:
 
     void Build() {
         LOGI("bots: building the match");
+        guest.NewLevel();
         ReadKits();
         nav.Clear();
         nav.water = RF(R32(guest.World() + 8) + 0x28);
         LOGI("bots: %u kits, water at %.1f", unsigned(kits_.size()), nav.water);
         players_.clear(), flags_.clear(), corpses_.clear(), shells_.clear(), strikes_.clear();
-        round_over_ = 0, searching_ = -1;
+        round_over_ = 0, searching_ = -1, bullet_ = 0, searched_.reset();
         tickets_[0] = tickets_[1] = kTickets;
         root_ = Make(kWorldRoot, 0, [](BitWriter& w) { w.U(0, 10), w.B(false); }, nullptr);
         Make(kLevelSettings, 0, [](BitWriter& w) { w.U(0, 8); }, [](BitWriter& w, uint32_t) { w.U(0, 4); });
@@ -380,12 +492,8 @@ private:
                 if (m & 1) w.U(uint32_t(std::max(0.f, std::ceil(tickets_[t]))), 12);
             });
         }
-        static const struct { const char* name; Vec3 pos; int owner; bool base; } kFlags[] = {
-            {"US base", {840.5f, 3.3f, 185.5f}, 1, true},         {"Trenches", {672.5f, 13.85f, 377.5f}, 1, false},
-            {"Village", {521.5f, 8.5f, 511.5f}, -1, false},       {"Camo tent", {534.5f, 12.1f, 737.5f}, 0, false},
-            {"MEC base", {330.5f, 31.6f, 905.5f}, 0, true},
-        };
-        flags_.resize(std::size(kFlags));
+        const std::vector<FlagSpot>& kFlags = kLevels[level_].flags;
+        flags_.resize(kFlags.size());
         for (size_t i = 0; i < flags_.size(); i++) {
             Flag& f = flags_[i];
             f.name = kFlags[i].name, f.home = f.owner = kFlags[i].owner, f.base = kFlags[i].base;
@@ -473,7 +581,12 @@ private:
         };
         camera_ = camera(kCameraPlayer, flags_[2].pos);
         camera_->ready = [this](uint32_t m) { return LocalControl() ? m : 0; };
-        overview_ = camera(kCameraStill, flags_[2].pos + Vec3{0, 35, -120});
+        Vec3 back = flags_[0].pos - flags_[2].pos;
+        back.y = 0;
+        float length = std::max(1.f, std::sqrt(back.x * back.x + back.z * back.z));
+        Vec3 high = flags_[2].pos + Vec3{back.x / length * 120, 0, back.z / length * 120};
+        high.y = std::max(flags_[2].pos.y, guest.Ground({high.x, 250, high.z}, 0).y) + 35;
+        overview_ = camera(kCameraStill, high);
         view_ = Make(kView, 1, [this, &me](BitWriter& w) { w.U(link.Ref(me.ghost), 10); }, [this](BitWriter& w, uint32_t m) {
             w.U(0, 3);
             w.B(m & 1);
@@ -499,14 +612,28 @@ private:
         link.Event(5, w);
     }
 
-    // a name of that side nobody has yet: team 0 is the MEC, team 1 the US
+    // what the messages call a side: its kits' folder is ac, ch, us or eu
+    std::string SideName(int team) const {
+        const std::string& side = sides_[team];
+        return side == "ac" ? "MEC" : side == "ch" ? "China" : side == "eu" ? "EU" : side == "us" ? "US" : team ? "US" : "MEC";
+    }
+
+    // a name of that side nobody has yet
     std::string FreeName(int team) {
+        static const char* const kChinese[kSlots] = {
+            "Wei", "Chen", "Li", "Zhang", "Wang", "Liu", "Yang", "Zhao", "Huang", "Zhou", "Wu", "Xu",
+            "Sun", "Ma", "Zhu", "Hu", "Guo", "He", "Lin", "Gao", "Luo", "Zheng", "Liang", "Song"};
+        static const char* const kEuropean[kSlots] = {
+            "Muller", "Dubois", "Rossi", "Jansen", "Schmidt", "Moreau", "Bianchi", "Novak", "Weber", "Laurent", "Ricci",
+            "Fischer", "Bakker", "Lefevre", "Costa", "Larsen", "Wagner", "Garnier", "Romano", "Kowalski", "Becker", "Visser",
+            "Bernard", "Nilsson"};
         static const char* const kNames[2][kSlots] = {
             {"Rashid", "Karim", "Nasser", "Yusuf", "Hakim", "Farouk", "Samir", "Tariq", "Khalil", "Omar", "Jamal", "Hassan",
              "Mansour", "Faisal", "Walid", "Ibrahim", "Salim", "Bashir", "Anwar", "Zaid", "Idris", "Murad", "Rafiq", "Adnan"},
             {"Harris", "Miller", "Dawson", "Cooper", "Reyes", "Walker", "Brooks", "Hayes", "Foster", "Bennett", "Griffin", "Carter",
              "Sullivan", "Parker", "Morgan", "Turner", "Collins", "Ramirez", "Jenkins", "Porter", "Hughes", "Myers", "Ford", "Wallace"}};
-        for (const char* name : kNames[team])
+        const char* const* names = sides_[team] == "ch" ? kChinese : sides_[team] == "eu" ? kEuropean : kNames[team];
+        for (const char* name : std::span(names, kSlots))
             if (std::none_of(players_.begin(), players_.end(), [name](const Player& p) { return p.name == name; })) return name;
         return "Soldier";
     }
@@ -1036,7 +1163,7 @@ private:
             if (owner != f.owner) {
                 f.marker->dirty |= 1;
                 LOGI("bots: %s now belongs to %d", f.name.c_str(), f.owner);
-                if (f.owner >= 0) Say(std::string(f.owner ? "US" : "MEC") + " captured " + f.name);
+                if (f.owner >= 0) Say(SideName(f.owner) + " captured " + f.name);
             }
         }
         // the side with fewer flags bleeds
@@ -1053,6 +1180,17 @@ private:
                 LOGI("bots: round over, team %d wins", winner_);
                 Menu(kMenuRoundEnd);
             }
+    }
+
+    // To another map: the client is sent back to its clock sync, which leaves its level, then loaded as on joining
+    // (Control). Its objects go first, so the next level's start from nothing.
+    void ChangeLevel(int next) {
+        LOGI("bots: next map %s", kLevels[next].name);
+        level_ = next;
+        running_ = false, changing_ = true;
+        link.DestroyAll();
+        players_.clear(), flags_.clear(), corpses_.clear(), shells_.clear(), strikes_.clear();
+        root_ = possession_ = menu_ = camera_ = overview_ = view_ = nullptr, teams_[0] = teams_[1] = nullptr;
     }
 
     void NextRound() {
@@ -1109,7 +1247,11 @@ private:
     void Play(double now, float dt) {
         Controls();
         if (round_over_) {
-            if (now > round_over_) NextRound();
+            if (now > round_over_) {
+                int next = NextLevel(level_);
+                if (next != level_) ChangeLevel(next);
+                else NextRound();
+            }
             return;
         }
         Respawns(now);
@@ -1361,6 +1503,8 @@ private:
     static constexpr float kTickets = 100, kFlagRadius = 16, kPitchUp = 1;
     bool running_ = false, watching_ = false;
     int level_ = 0, menu_state_ = kMenuInGame, winner_ = 0;
+    bool changing_ = false;  // the client leaves its level: waiting for its objects to go before it loads the next
+    std::string sides_[2];
     float tickets_[2] = {kTickets, kTickets};
     uint32_t bullet_ = 0;
     Vec3 bullet_at_;
@@ -1469,6 +1613,25 @@ X86_FUNC(sub_0005FBA2) {
     if (match) match->over = true;  // the level is about to go
     Return(ctx, 1, 3);
 }
+
+// The presence object reports the player's state to the Xbox Live session (0x5F594), which doesn't exist without the
+// Live service ([0x447E88]); these four use it without checking. In a local match they have nothing to report to.
+bool NoLive() { return joined && !R32(0x447E88); }
+X86_EXTERN_FUNC(__imp__sub_000606B7);
+X86_FUNC(sub_000606B7) {  // the player's playing state: kept, not reported
+    if (!NoLive()) return __imp__sub_000606B7(ctx, base);
+    *static_cast<uint8_t*>(HostPtr(ctx.ecx + 0xCD)) = uint8_t(R32(ctx.esp + 4));
+    Return(ctx, 0, 1);
+}
+#define BOTS_NO_LIVE(va, args)                                     \
+    X86_EXTERN_FUNC(__imp__sub_##va);                              \
+    X86_FUNC(sub_##va) {                                           \
+        if (!NoLive()) return __imp__sub_##va(ctx, base);          \
+        Return(ctx, 0, args);                                      \
+    }
+BOTS_NO_LIVE(00060643, 1)
+BOTS_NO_LIVE(0006066E, 1)
+BOTS_NO_LIVE(000607AB, 1)
 
 // what the client tells the server, read where it is said
 #define BOTS_REQUEST(va, code, value)                     \

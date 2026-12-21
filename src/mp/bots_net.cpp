@@ -72,6 +72,13 @@ void Link::Reset() {
     event_seq_ = 0;
 }
 
+void Link::DestroyAll() {
+    for (auto it = ghosts_.begin(); it != ghosts_.end();) {
+        if (it->second->state == Ghost::New) it = ghosts_.erase(it);
+        else it->second->state = Ghost::Dying, ++it;
+    }
+}
+
 void Link::Wire(std::vector<uint8_t> packet) {
     uint16_t n = uint16_t(packet.size());
     packet.insert(packet.begin(), {uint8_t(n), uint8_t(n >> 8)});
@@ -202,7 +209,8 @@ void Link::Data(const uint8_t* p, size_t n, double now) {
     for (uint8_t& b : echo) b = uint8_t(r.U(8));
     int value = int(r.U(8));
     uint8_t counter = uint8_t(r.U(8));
-    bool fresh = counter && counter == uint8_t(control_ + 1);
+    // the client's control bytes go one at a time, numbered 1, 2 ... 255, 0, 1 ...; a value and number of 0 is none
+    bool fresh = (value || counter) && counter == uint8_t(control_ + 1);
     if (fresh) control_ = counter;
     if (!WindowFull()) {
         BitWriter w;
