@@ -15,6 +15,7 @@ public:
     // first thing hit between two points, soldiers left out
     std::function<bool(const Vec3& from, const Vec3& to, Vec3& at)> ray;
     float water = -1000;
+    float wide = 0;  // a vehicle's half width, for the search begun next: steps need that much room on either side
 
     static constexpr float kCell = 2.5f;
 
@@ -63,6 +64,8 @@ private:
     uint32_t best_ = 0;
     float best_distance_ = 0;
     bool busy_ = false;
+    float searching_wide_ = 0;
+    Vec3 start_;
 };
 
 }  // namespace bots

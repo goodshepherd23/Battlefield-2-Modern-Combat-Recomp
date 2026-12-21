@@ -12,6 +12,7 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <string_view>
 
 #include "bots_nav.h"
 #include "bots_net.h"
@@ -21,6 +22,7 @@
 #include "xdk/hle.h"
 
 using namespace kernel;
+
 
 namespace game {
 extern uint32_t g_play_buttons;  // the local player's input (controls.cpp)
@@ -33,11 +35,12 @@ namespace {
 
 enum GhostType : uint8_t {
     kPlayer = 0, kSoldier = 1, kTeam = 5, kCapturePoint = 6, kSpawnMarker = 7, kMissile = 9, kGrenade = 0xE, kExplosionPack = 0xF, kMenu = 0xC, kView = 0xD, kWorldRoot = 0x12, kCamera = 0x17,
-    kLevelSettings = 0x13, kPossession = 0x19
+    kLevelSettings = 0x13, kPossession = 0x19, kVehicle = 2, kComponent = 0x1C, kSimulation = 0x11
 };
 enum CameraMode { kCameraPlayer = 3, kCameraStill = 9 };
 enum MenuState { kMenuSpawn = 1, kMenuInGame = 4, kMenuRoundEnd = 0xA, kMenuTeam = 0xC, kMenuKit = 0xD };
 constexpr int kSlots = 24;
+constexpr uint32_t kInteract = 0x1000;  // the game's button for getting in or out of a vehicle (B; LB in the Call of Duty layout)
 constexpr uint32_t kClock = 0x461D40;
 constexpr float kPlayDelay = 0.1f;
 
@@ -120,6 +123,7 @@ private:
 
 // ---- the match -------------------------------------------------------------------------------------------------------
 
+struct Vehicle;
 struct Body {  // a living or dying soldier
     Ghost* ghost = nullptr;
     Vec3 pos, vel;
@@ -127,6 +131,11 @@ struct Body {  // a living or dying soldier
     int kit = 0, pose = 0, state = 0, weapon = 0, shots = 0;
     bool reload = false, alive = true, armed = false;
     uint32_t ammo[8] = {};  // the player's, clip and reserve together, by weapon
+    Vehicle* vehicle = nullptr;  // riding in, and which seat
+    int seat = -1;
+    bool seated = false;  // the client has put the soldier in the seat
+    bool outside = true;  // after getting out: the client has the soldier back in the world
+    std::vector<uint32_t> kept;  // the player's magazines while in a vehicle: the correction out of it empties them
 };
 
 struct Mind {  // what a bot is up to
@@ -134,6 +143,15 @@ struct Mind {  // what a bot is up to
     size_t at = 0;
     bool wants_path = false;
     int flag = -1, target = -1, shots_left = 0, clip = 30;
+    float car_best = 0;   // the nearest a bot driving has come to its flag
+    int car_seat = 0;     // the seat of m.car he goes for: 0 to drive, else to ride
+    double car_until = 0;  // when he gives up going for it
+    float avoid = 0;          // which way to turn from a wall beside the way ahead, until avoid_until
+    double avoid_until = 0;
+    float reverse_turn = 0;
+    Vehicle* car = nullptr;  // on the way to drive it
+    double next_car = 0;
+    int car_stuck = 0;
     Vec3 goal, seen_at;
     double flag_until = 0, next_look = 0, seen_since = 0, last_seen = -100, next_shot = 0, next_strafe = 0, reloaded = 0,
            stuck_since = 0, squeeze_until = 0, alarmed = -100, next_grenade = 0;
@@ -269,6 +287,203 @@ int NextLevel(int level) {
     return 0;
 }
 
+// ---- vehicles
+
+// The vehicles a level can load, by their resource names. The client's table of them keeps only a hash of the name.
+constexpr const char* kVehicleNames[] = {
+    "Objects/Weapons/Stationary/AC_Kord/AC_Kord_pod.god:Gameplay_AC_Kord_pod",
+    "Objects/Weapons/Stationary/AC_Kord/AC_Kord_stationary.god:Gameplay_AC_Kord_Stationary",
+    "Objects/Weapons/Stationary/ATGM_launcher/ATGM_Stationary.god:US_ATGM_Stationary",
+    "Objects/Weapons/Stationary/CH_Type87/CH_Type87_pod.god:Gameplay_CH_Type87_pod",
+    "Objects/Weapons/Stationary/CH_Type87/CH_Type87_stationary.god:Gameplay_CH_Type87_stationary",
+    "Objects/Weapons/Stationary/CH_W85/CH_W85_pod.god:Gameplay_CH_W85_pod",
+    "Objects/Weapons/Stationary/CH_W85/CH_W85_stationary.god:Gameplay_CH_W85_Stationary",
+    "Objects/Weapons/Stationary/US_M2/US_M2_Stationary.god:US_M2_Stationary",
+    "Objects/Weapons/Stationary/US_M2/US_M2_pod.god:Gameplay_US_M2_vehicle",
+    "Objects/Weapons/Stationary/US_MK19/MK19_stationary.god:Gameplay_US_MK19",
+    "Objects/Weapons/Stationary/US_MK19/US_MK19_Pod.god:MK19_Pod",
+    "Objects/Weapons/Stationary/US_STINGER/stinger.god:Gameplay_Stinger_launcher",
+    "Objects/vehicles/Air/AC_Hind/DES/AC_Hind_DES.god:Gameplay_AC_Hind",
+    "Objects/vehicles/Air/CH_WZ-9/CH_WZ-9.god:Gameplay_CH_WZ_9",
+    "Objects/vehicles/Air/EU_Tiger/TEM/EU_Tiger_TEM.god:EA_Tiger_Vehicle",
+    "Objects/vehicles/Air/US_Apache/TEM/US_Apache_TEM.god:US_Apache_Vehicle",
+    "Objects/vehicles/Air/US_Blackhawk/GEN/US_Blackhawk_GEN.god:US_Blackhawk",
+    "Objects/vehicles/Air/US_Littlebird/TEM/US_Littlebird_TEM.god:US_Littlebird_Vehicle",
+    "Objects/vehicles/Land/AC-2S25/AC_2S25.god:Gameplay_2S25",
+    "Objects/vehicles/Land/AC_Bmp2/DES/AC_Bmp2_DES.god:Gameplay_BMP2",
+    "Objects/vehicles/Land/AC_Otokar/DES/AC_Otokar_DES.god:Gameplay_AC_Otokar",
+    "Objects/vehicles/Land/AC_Pickup/DES/Ac_Pickup_DES.god:Gameplay_AC_Pickup",
+    "Objects/vehicles/Land/AC_Sedan/DES/AC_Sedan_DES.god:Gameplay_AC_Sedan",
+    "Objects/vehicles/Land/AC_Shilka/TEM/AC_Shilka_TEM.god:Gamplay_AC_Shilka",
+    "Objects/vehicles/Land/CH-T98/TEM/CH_T98_TEM.god:Gameplay_CH_T98",
+    "Objects/vehicles/Land/CH_BK-1990/CH_BK-1990.god:Gameplay_CH_BK_1990",
+    "Objects/vehicles/Land/CH_Bmd3/TEM/Ch_Bmd3_TEM.god:Gamplay_CH_BMD3",
+    "Objects/vehicles/Land/CH_FAV/TEM/CH_FAV_TEM.god:CH_FAV_Vehicle",
+    "Objects/vehicles/Land/EU_Leopard2A5/TEM/EU_Leopard2A5_TEM.god:Gameplay_EU_Leopard_TEM",
+    "Objects/vehicles/Land/EU_M6/TEM/EU_M6_TEM.god:Gameplay_EU_M6_TEM",
+    "Objects/vehicles/Land/EU_Mowag/TEM/EU_Mowag_TEM.god:EU_Mowag_Vehicle",
+    "Objects/vehicles/Land/EU_Strf90/TEM/EU_Strf90.god:Gameplay_strf90",
+    "Objects/vehicles/Land/EU_T90/TEM/EU_T90_TEM.god:Gameplay_EU_T_90_TEM",
+    "Objects/vehicles/Land/US_Abrams/TEM/US_Abrams_TEM.god:Gameplay_US_Abrams_TEM",
+    "Objects/vehicles/Land/US_Dpv/TEM/US_Dpv_TEM.god:Gameplay_US_DPV",
+    "Objects/vehicles/Land/US_Humvee/TEM/US_Humvee_TEM.god:US_Humvee_Vehicle",
+    "Objects/vehicles/Land/US_Lav/TEM/US_LAV_TEM.god:Gameplay_USA_LAV_TEM",
+    "Objects/vehicles/Land/US_M6/TEM/US_M6_TEM.god:Gameplay_US_M6_TEM",
+    "Objects/vehicles/Water/AC_PBL/DES/AC_PBL_DES.god:Gameplay_PBL",
+    "Objects/vehicles/Water/US_Stinger/TEM/US_Stinger_TEM.god:Gameplay_Stinger_Vehicle",
+};
+
+// the game's name hash (0x10EA5D): case-blind
+uint32_t ResHash(std::string_view s) {
+    uint32_t h = 0x012D39BE;
+    for (char ch : s) {
+        int c = static_cast<signed char>(ch);
+        if (c >= 'A' && c <= 'Z') c += 0x20;
+        h = h * 31u ^ uint32_t(c);
+    }
+    return h >> 16 | h << 16;
+}
+
+// Where each side's vehicles stand at the start of a round: the record name (the part after ':'), the side, x, z and the
+// heading, in degrees from +z toward +x. Placed by hand: the level files don't say where they were.
+// A map's vehicles: the template, its side, and a place to look for room near (0, 0: near the side's base). Where they
+// stand is found when the round begins, on open, level, dry ground (or deep water for a boat), clear of the soldiers'
+// spawn ring and of each other.
+struct VehicleSpot {
+    const char* record;
+    int team;
+    float x = 0, z = 0;
+};
+std::span<const VehicleSpot> VehicleSpots(int level) {
+    static const VehicleSpot kBackStab[] = {
+        {"Gameplay_AC_Hind", 0, 307.4f, 888.5f}, {"Gameplay_BMP2", 0, 329.0f, 881.8f}, {"Gameplay_AC_Otokar", 0},
+        {"Gameplay_AC_Pickup", 0},  {"Gameplay_AC_Sedan", 0},
+        {"Gameplay_US_Abrams_TEM", 1, 858.3f, 198.4f}, {"Gameplay_US_M6_TEM", 1}, {"US_Humvee_Vehicle", 1, 867.6f, 213.8f},
+        {"US_Humvee_Vehicle", 1},
+    };
+    static const VehicleSpot kDeadlyPass[] = {
+        {"Gameplay_AC_Hind", 0}, {"Gameplay_2S25", 0}, {"Gamplay_AC_Shilka", 0}, {"Gameplay_AC_Otokar", 0},
+        {"US_Apache_Vehicle", 1}, {"Gameplay_US_Abrams_TEM", 1}, {"Gameplay_US_M6_TEM", 1}, {"Gameplay_US_DPV", 1},
+        {"Gameplay_US_DPV", 1},
+    };
+    static const VehicleSpot kBridgeTooFar[] = {
+        {"Gameplay_CH_WZ_9", 0}, {"Gameplay_CH_T98", 0}, {"CH_FAV_Vehicle", 0}, {"CH_FAV_Vehicle", 0},
+        {"US_Apache_Vehicle", 1, 220.4f, 638.3f}, {"Gameplay_US_Abrams_TEM", 1}, {"US_Humvee_Vehicle", 1},
+        {"US_Humvee_Vehicle", 1},
+    };
+    static const VehicleSpot kDammage[] = {
+        {"Gamplay_CH_BMD3", 0}, {"CH_FAV_Vehicle", 0}, {"CH_FAV_Vehicle", 0}, {"Gameplay_AC_Pickup", 0},
+        {"Gameplay_USA_LAV_TEM", 1, 567.9f, 486.9f}, {"US_Humvee_Vehicle", 1}, {"US_Humvee_Vehicle", 1},
+        {"Gameplay_Stinger_Vehicle", 1}, {"Gameplay_Stinger_Vehicle", 1},
+    };
+    static const VehicleSpot kHarborEdge[] = {
+        {"Gameplay_CH_T98", 0}, {"Gamplay_CH_BMD3", 0}, {"CH_FAV_Vehicle", 0}, {"CH_FAV_Vehicle", 0},
+        {"Gameplay_US_Abrams_TEM", 1}, {"Gameplay_USA_LAV_TEM", 1}, {"US_Humvee_Vehicle", 1}, {"US_Humvee_Vehicle", 1},
+    };
+    static const VehicleSpot kHonor[] = {
+        {"Gamplay_CH_BMD3", 0, 658.1f, 183.9f}, {"CH_FAV_Vehicle", 0, 654.5f, 191.2f}, {"CH_FAV_Vehicle", 0},
+        {"Gameplay_PBL", 0},
+        {"US_Littlebird_Vehicle", 1, 215.0f, 700.0f}, {"US_Humvee_Vehicle", 1, 284.2f, 740.7f}, {"US_Humvee_Vehicle", 1},
+        {"Gameplay_Stinger_Vehicle", 1},
+    };
+    static const VehicleSpot kLittleBigEye[] = {
+        {"Gamplay_CH_BMD3", 0}, {"CH_FAV_Vehicle", 0}, {"CH_FAV_Vehicle", 0},
+        {"Gameplay_USA_LAV_TEM", 1, 396.9f, 98.6f}, {"Gameplay_US_DPV", 1}, {"Gameplay_US_DPV", 1},
+    };
+    static const VehicleSpot kMissileCrisis[] = {
+        {"Gameplay_CH_T98", 0, 847.9f, 435.4f}, {"Gameplay_CH_BK_1990", 0}, {"CH_FAV_Vehicle", 0}, {"CH_FAV_Vehicle", 0},
+        {"Gameplay_EU_Leopard_TEM", 1}, {"EU_Mowag_Vehicle", 1}, {"EU_Mowag_Vehicle", 1},
+    };
+    static const VehicleSpot kColdFront[] = {
+        {"Gameplay_CH_WZ_9", 0}, {"Gameplay_CH_T98", 0, 355.0f, 899.0f}, {"Gamplay_CH_BMD3", 0}, {"CH_FAV_Vehicle", 0},
+        {"CH_FAV_Vehicle", 0},
+        {"Gameplay_EU_Leopard_TEM", 1, 867.0f, 422.0f}, {"Gameplay_EU_M6_TEM", 1, 880.3f, 389.6f},
+        {"EU_Mowag_Vehicle", 1, 846.5f, 442.6f}, {"EU_Mowag_Vehicle", 1},
+    };
+    static const VehicleSpot kRussianBorder[] = {
+        {"Gameplay_CH_T98", 0}, {"CH_FAV_Vehicle", 0}, {"CH_FAV_Vehicle", 0},
+        {"EA_Tiger_Vehicle", 1}, {"Gameplay_EU_T_90_TEM", 1}, {"Gameplay_EU_M6_TEM", 1}, {"EU_Mowag_Vehicle", 1},
+        {"EU_Mowag_Vehicle", 1},
+    };
+    static const VehicleSpot kSpecialOp[] = {
+        {"Gameplay_CH_WZ_9", 0}, {"CH_FAV_Vehicle", 0}, {"CH_FAV_Vehicle", 0},
+        {"US_Blackhawk", 1}, {"US_Littlebird_Vehicle", 1}, {"US_Humvee_Vehicle", 1}, {"US_Humvee_Vehicle", 1},
+        {"Gameplay_Stinger_Vehicle", 1}, {"Gameplay_Stinger_Vehicle", 1},
+    };
+    static const VehicleSpot kTheBlackGold[] = {
+        {"Gameplay_AC_Hind", 0}, {"Gameplay_PBL", 0}, {"Gameplay_PBL", 0},
+        {"US_Blackhawk", 1, 745.3f, 266.3f}, {"US_Littlebird_Vehicle", 1, 762.1f, 277.0f},
+        {"Gameplay_Stinger_Vehicle", 1}, {"Gameplay_Stinger_Vehicle", 1},
+    };
+    static const VehicleSpot kTheNest[] = {
+        {"Gameplay_AC_Hind", 0}, {"Gameplay_BMP2", 0}, {"Gamplay_AC_Shilka", 0}, {"Gameplay_AC_Otokar", 0},
+        {"US_Apache_Vehicle", 1, 169.9f, 401.1f}, {"Gameplay_US_M6_TEM", 1}, {"US_Humvee_Vehicle", 1},
+        {"US_Humvee_Vehicle", 1},
+    };
+    switch (level) {
+    case 0: return kBackStab;
+    case 1: return kDeadlyPass;
+    case 2: return kBridgeTooFar;
+    case 3: return kDammage;
+    case 4: return kHarborEdge;
+    case 5: return kHonor;
+    case 6: return kLittleBigEye;
+    case 7: return kMissileCrisis;
+    case 8: return kColdFront;
+    case 9: return kRussianBorder;
+    case 10: return kSpecialOp;
+    case 11: return kTheBlackGold;
+    case 12: return kTheNest;
+    default: return {};
+    }
+}
+
+struct Seat {
+    int part = -1;     // the ComponentGhost whose subtree holds it
+    uint8_t index = 0;  // the seat's place in that subtree
+    bool open = false;  // a soldier's own seat (he aims his own gun), not a vehicle's controls
+    uint32_t entry = 0;  // the client's seat component
+    Ghost* sim = nullptr;  // what a soldier in it is attached to
+    int rider = -1;    // the player's slot
+    int coming = -1;   // a bot on his way to ride in it
+};
+struct Vehicle {
+    std::string record;
+    int templ = -1, team = 0;
+    std::vector<Seat> seats;
+    uint32_t obj = 0;  // the client's vehicle
+    int type = 0;      // VehicleType: 3 tracked APC, 4 tank, 5 light 4x4, 6 wheeled APC, 8 car, 9-0xB helicopter, 0xC boat
+    int claimed = -1;  // the bot on its way to drive it
+    float speed = 0, rest = 0.6f;  // forward, m/s; how high the body rests above the ground
+    double stuck_since = 0, reverse_until = 0;
+    Vec3 home;            // where it is made, and made again
+    float home_yaw = 0, fall = 0;  // fall: m/s down, an empty aircraft coming down
+    double wreck_until = 0, respawn_at = 0, empty_since = 0;
+    bool gone = false;    // its ghosts destroyed, waiting to be made again
+    double wait_until = 0;  // its driver waiting for riders
+    double taken_at = 0;    // when a bot last got in to drive, and where it stood then
+    Vec3 taken_from;
+    double shunned_until = 0;  // bots leave it alone: the last one couldn't get it anywhere
+    int shots = 0;        // rounds the driver's gun has fired: the client replays the difference
+    bool human = false;   // the player has driven it: its gun's count is the client's
+    int burst = 0;
+    double next_shot = 0;
+    Vec3 pos;
+    float yaw = 0, pitch = 0, roll = 0, health = 100;  // in radians
+    Ghost* ghost = nullptr;
+    std::vector<Ghost*> parts;  // the ComponentGhosts that carry its motion; the first is the root's
+    bool built = false;
+};
+// What the client builds for a vehicle template: which of its components need a ComponentGhost (by their place in the
+// tree, root first), and the classes the root's motion data walks through, in order.
+struct VehicleTree {
+    bool ok = false;
+    std::vector<uint8_t> units;
+    std::vector<uint32_t> walk;  // component vtables
+    std::vector<bool> tracks;    // a track wheel that sends wheel data
+    int seats = 0;
+};
+
 struct Corpse {
     std::shared_ptr<Body> body;
     double gone = 0;
@@ -376,6 +591,30 @@ public:
     // ---- bullets
 
     void Bullet(uint32_t bullet, uint32_t contact) {
+        if (bullet && contact && running_) {  // a vehicle hit: the bullet names it (its object + 4)
+            uint32_t e = R32(contact + 0x28), owner = R32(bullet + 0x30);
+            Player* shooter = nullptr;
+            for (Player& p : players_)
+                if (uint32_t s = SoldierOf(p); s && owner && R32(owner + 8) == R32(s + 0x110)) shooter = &p;
+            if (const VehicleGun* g = shooter ? GunInHand(*shooter) : nullptr) {
+                Vec3 at{RF(contact), RF(contact + 4), RF(contact + 8)};
+                bool fresh = bullet != last_shell_ || Now() - last_shell_at_ > 0.5;
+                if (fresh && g->blast > 0) Explode(at, g->blast, 110, shooter->slot);
+                last_shell_ = bullet, last_shell_at_ = Now();
+                for (auto& owned : vehicles_)
+                    if (owned->obj && e == owned->obj + 4 && owned->health > 0 && owned.get() != shooter->body->vehicle && g->blast == 0)
+                        HurtVehicle(*owned, Armoured(owned->type) ? g->armour : g->light, shooter);
+                bullet_ = bullet, bullet_at_ = at;
+                return;
+            }
+            for (auto& owned : vehicles_)
+                if (owned->obj && e == owned->obj + 4 && owned->health > 0) {
+                    Player* by = nullptr;
+                    for (Player& p : players_)
+                        if (uint32_t s = SoldierOf(p); s && owner && R32(owner + 8) == R32(s + 0x110)) by = &p;
+                    if (by) HurtVehicle(*owned, BulletDamage(owned->type), by);
+                }
+        }
         if (bullet && contact && running_) ShellLands(bullet, {RF(contact), RF(contact + 4), RF(contact + 8)});
         bullet_ = bullet;
         if (contact) bullet_at_ = {RF(contact), RF(contact + 4), RF(contact + 8)};
@@ -390,6 +629,13 @@ public:
             if (R32(s + 0x110) == shooter) from = &p;
         }
         if (!from || !to || from == to || from->team == to->team || !to->Alive()) return;
+        if (const VehicleGun* g = GunInHand(*from)) {
+            if (g->soldier > 0) {
+                Vec3 d = to->body->pos - from->body->pos;
+                Hurt(*to, from, g->soldier * (to->bot ? 1.f : 0.6f), d * (1 / std::max(0.1f, d.Length())));
+            }
+            return;
+        }
         const Gun& gun = GunOf(*from);
         float damage = gun.damage;
         if (int slot = WeaponSlot(*from)) damage = slot == 2 ? 20.f : slot == 4 ? 100.f : 40.f;  // the pistol, a knife, a launcher's shell
@@ -481,7 +727,7 @@ private:
         nav.Clear();
         nav.water = RF(R32(guest.World() + 8) + 0x28);
         LOGI("bots: %u kits, water at %.1f", unsigned(kits_.size()), nav.water);
-        players_.clear(), flags_.clear(), corpses_.clear(), shells_.clear(), strikes_.clear();
+        players_.clear(), flags_.clear(), corpses_.clear(), shells_.clear(), strikes_.clear(), vehicles_.clear(), trees_.clear();
         round_over_ = 0, searching_ = -1, bullet_ = 0, searched_.reset();
         tickets_[0] = tickets_[1] = kTickets;
         root_ = Make(kWorldRoot, 0, [](BitWriter& w) { w.U(0, 10), w.B(false); }, nullptr);
@@ -492,6 +738,8 @@ private:
                 if (m & 1) w.U(uint32_t(std::max(0.f, std::ceil(tickets_[t]))), 12);
             });
         }
+        ReadVehicles();
+        MakeVehicles();
         const std::vector<FlagSpot>& kFlags = kLevels[level_].flags;
         flags_.resize(kFlags.size());
         for (size_t i = 0; i < flags_.size(); i++) {
@@ -539,12 +787,19 @@ private:
                 const Player& p = players_[size_t(i)];
                 w.U(link.Ref(p.ghost), 10);
                 w.U(p.Alive() ? link.Ref(p.body->ghost) : 0, 10);
-                if (p.Alive()) w.B(true), w.U(0, 10);
+                if (!p.Alive()) continue;
+                if (const Vehicle* v = p.body->vehicle) {
+                    w.B(v->seats[size_t(p.body->seat)].open), w.U(link.Ref(v->ghost), 10), w.U(uint32_t(p.body->seat), 4);
+                } else {
+                    w.B(true), w.U(0, 10);
+                }
             }
         });
         possession_->ready = [this](uint32_t m) {
             for (Player& p : players_)
-                if (!link.Known(p.ghost) || (p.Alive() && !InWorld(p.body->ghost))) m &= ~(1u << p.slot);
+                if (!link.Known(p.ghost) ||
+                    (p.Alive() && (!InWorld(p.body->ghost) || (p.body->vehicle && !p.body->seated) || !p.body->outside)))
+                    m &= ~(1u << p.slot);
             return m;
         };
         Player& me = players_[0];
@@ -600,6 +855,861 @@ private:
         watching_ = false;
         running_ = true;
         last_tick_ = Now();
+    }
+
+    // ---- vehicles
+
+    // Out of any seat at once: dead, or the round is over.
+    void LeaveSeat(Player& p) {
+        Body& b = *p.body;
+        if (Vehicle* v = b.vehicle) {
+            v->seats[size_t(b.seat)].rider = -1;
+            if (b.seat == 0) v->speed = 0;
+        }
+        if (Vehicle* c = p.mind.car) {
+            if (c->claimed == p.slot) c->claimed = -1;
+            for (Seat& seat : c->seats)
+                if (seat.coming == p.slot) seat.coming = -1;
+        }
+        p.mind.car = nullptr;
+        b.vehicle = nullptr, b.seat = -1, b.seated = false, b.outside = true;
+        if (!p.bot && ride_ != kOnFoot) release_ = ride_ == kDriving || ride_ == kGrant, grant_ = false, ride_ = kOnFoot;
+    }
+
+    static float TopSpeed(int type) {
+        switch (type) {
+        case 3: return 10;     // tracked APC
+        case 4: return 8.5f;   // tank
+        case 5: case 6: return 15;  // 4x4, wheeled APC
+        case 8: return 16;     // car
+        default: return 0;     // not one a bot drives
+        }
+    }
+    bool Drivable(const Vehicle& v) const {
+        return v.obj && v.health > 0 && TopSpeed(v.type) > 0 && !v.seats.empty() && !v.seats[0].open && link.Known(v.seats[0].sim);
+    }
+
+    // A bot with far to go takes an empty vehicle of its side close by.
+    void WantVehicle(Player& p, double now) {
+        Mind& m = p.mind;
+        Body& b = *p.body;
+        if (m.car || m.flag < 0 || now < m.next_car || (m.target >= 0 && now - m.last_seen < 2)) return;
+        m.next_car = now + 3;
+        if ((flags_[size_t(m.flag)].pos - b.pos).Flat() < 140) return;  // near enough to walk
+        Vehicle* best = nullptr;
+        float nearest = 50;
+        for (auto& owned : vehicles_) {
+            Vehicle& v = *owned;
+            if (!Drivable(v) || v.team != p.team || v.seats[0].rider >= 0 || v.claimed >= 0 || now < v.shunned_until) continue;
+            float d = (v.pos - b.pos).Flat();
+            if (d < nearest) nearest = d, best = &v;
+        }
+        if (!best) return;
+        best->claimed = p.slot, m.car = best, m.car_seat = 0, m.car_until = now + 35;
+        m.goal = best->pos, m.wants_path = true, m.path.clear();
+    }
+
+    // On the way to a vehicle: false while walking there, true when that is off and the bot goes on as before.
+    bool Reach(Player& p, double now) {
+        Mind& m = p.mind;
+        Body& b = *p.body;
+        Vehicle& v = *m.car;
+        if (m.car_seat > 0) {  // to ride: while its driver waits
+            Seat& seat = v.seats[size_t(m.car_seat)];
+            bool off = v.seats[0].rider < 0 || v.health <= 0 || seat.rider >= 0 || !link.Known(seat.sim) || now > v.wait_until ||
+                       (m.target >= 0 && now - m.last_seen < 0.5);
+            if (off) {
+                if (seat.coming == p.slot) seat.coming = -1;
+                m.car = nullptr, m.car_seat = 0, m.next_car = now + 10;
+                ChooseFlag(p, now);
+                return true;
+            }
+            if ((v.pos - b.pos).Flat() > 4.5f) {
+                if ((m.goal - v.pos).Flat() > 3) m.goal = v.pos, m.path.clear(), m.wants_path = true;
+                return true;
+            }
+            seat.coming = -1, seat.rider = p.slot;
+            b.vehicle = &v, b.seat = m.car_seat, b.seated = false, b.vel = {};
+            b.ghost->dirty |= 4;
+            m.car = nullptr, m.car_seat = 0;
+            return false;
+        }
+        if (!Drivable(v) || v.seats[0].rider >= 0 || (m.target >= 0 && now - m.last_seen < 0.5)) {
+            v.claimed = -1, m.car = nullptr, m.next_car = now + 10;
+            if (m.flag >= 0) m.goal = flags_[size_t(m.flag)].pos, m.path.clear(), m.wants_path = true;
+            else ChooseFlag(p, now);
+            return true;
+        }
+        if (now > m.car_until) {  // it is taking too long
+            v.claimed = -1, m.car = nullptr, m.next_car = now + 15;
+            ChooseFlag(p, now);
+            return true;
+        }
+        if ((v.pos - b.pos).Flat() > 4.5f) {  // walking there along the path
+            if ((m.goal - v.pos).Flat() > 3) m.goal = v.pos, m.path.clear(), m.wants_path = true;
+            return true;
+        }
+        v.claimed = -1, m.car = nullptr;
+        ChooseFlag(p, now);
+        if (m.flag < 0 || (flags_[size_t(m.flag)].pos - b.pos).Flat() < 100) {  // no need now
+            m.next_car = now + 20;
+            return true;
+        }
+        Seat& seat = v.seats[0];
+        seat.rider = p.slot;
+        b.vehicle = &v, b.seat = 0, b.seated = false, b.vel = {}, b.pos = v.pos;
+        v.taken_at = now, v.taken_from = v.pos;
+        b.ghost->dirty |= 4;
+        m.car_stuck = 0, m.car_best = (flags_[size_t(m.flag)].pos - v.pos).Flat();
+        Recruit(p, v, now);
+        m.goal = flags_[size_t(m.flag)].pos, m.path.clear(), m.wants_path = true;  // a path wide enough for it
+        return false;
+    }
+
+    void Recruit(Player& driver, Vehicle& v, double now) {
+        v.wait_until = now;
+        for (size_t k = 1; k < v.seats.size(); k++) {
+            Seat& seat = v.seats[k];
+            if (seat.rider >= 0 || seat.coming >= 0 || !link.Known(seat.sim)) continue;
+            Player* best = nullptr;
+            float nearest = 25;
+            for (Player& o : players_) {
+                if (!o.bot || !o.Alive() || o.team != driver.team || o.body->vehicle || !o.body->outside || o.mind.car) continue;
+                if (o.mind.target >= 0 && now - o.mind.last_seen < 2) continue;
+                float d = (o.body->pos - v.pos).Flat();
+                if (d < nearest) nearest = d, best = &o;
+            }
+            if (!best) break;
+            Mind& m = best->mind;
+            seat.coming = best->slot, m.car = &v, m.car_seat = int(k);
+            m.goal = v.pos, m.path.clear(), m.wants_path = true;
+            v.wait_until = now + 9;
+        }
+    }
+
+    // A bot drives: along its path, the vehicle kept on the ground here, the client shown where it is.
+    void Drive(Player& p, double now, float dt) {
+        Mind& m = p.mind;
+        Body& b = *p.body;
+        Vehicle& v = *b.vehicle;
+        if (b.seat != 0) {  // riding: out when the driver is
+            b.pos = v.pos;
+            if (b.seated && (v.seats[0].rider < 0 || v.health <= 0)) GetOutBot(p, now);
+            return;
+        }
+        if (!b.seated) return;    // the client has not put the soldier in the seat yet
+        bool waiting = false;
+        for (const Seat& seat : v.seats)
+            if (seat.coming >= 0 && now < v.wait_until) waiting = true;
+        for (const Seat& seat : v.seats)
+            if (seat.rider >= 0 && seat.rider != p.slot && !players_[size_t(seat.rider)].body->seated && now < v.wait_until) waiting = true;
+        if (m.flag < 0 || now > m.flag_until) {
+            ChooseFlag(p, now);
+            if (m.flag >= 0) m.car_best = (flags_[size_t(m.flag)].pos - v.pos).Flat(), m.car_stuck = 0;
+        }
+        while (m.at < m.path.size() && (m.path[m.at] - v.pos).Flat() < 5) m.at++;
+        bool there = m.flag >= 0 && (flags_[size_t(m.flag)].pos - v.pos).Flat() < 28;
+        if (!there && !m.wants_path && m.at >= m.path.size() && m.car_stuck <= 3) {  // the way ran out short of the flag
+            m.car_stuck++, m.path.clear(), m.wants_path = true, m.goal = flags_[size_t(m.flag)].pos;
+        }
+        if (there || v.health <= 0 || m.car_stuck > 3) {
+            if (!there && now - v.taken_at < 30 && (v.pos - v.taken_from).Flat() < 20) v.shunned_until = now + 120;
+            GetOutBot(p, now);
+            return;
+        }
+        float top = TopSpeed(v.type), want = 0, steer = 0;
+        if (m.at < m.path.size()) {
+            size_t k = m.at;  // a point some way on, so the corners are cut a little
+            while (k + 1 < m.path.size() && (m.path[k] - v.pos).Flat() < 7) k++;
+            Vec3 d = m.path[k] - v.pos;
+            steer = Turn(std::atan2(d.x, d.z) - v.yaw);
+            want = top * std::clamp(1.3f - std::fabs(steer), 0.3f, 1.f);
+        }
+        const VehicleGun* gun = DriverGun(v.type);
+        Player* enemy = gun && m.target >= 0 && players_[size_t(m.target)].Alive() && now - m.last_seen < 1.5
+                            ? &players_[size_t(m.target)] : nullptr;
+        if (enemy) {
+            Vec3 d = enemy->body->pos - v.pos;
+            float far = d.Flat();
+            if (far < gun->range) {
+                float off = Turn(std::atan2(d.x, d.z) - v.yaw);
+                steer = off;
+                want = std::fabs(off) > 0.35f || v.type == 4 ? 0.f : want * 0.5f;  // a tank stops to shoot
+                if (std::fabs(off) < 0.05f + 1.5f / std::max(far, 1.f) && now > v.next_shot && now - m.last_seen < 0.5 && !v.human) {
+                    v.shots++, v.burst++;
+                    v.next_shot = now + (v.burst >= gun->burst ? std::max(gun->interval, 1.4f) : gun->interval);
+                    if (v.burst >= gun->burst) v.burst = 0;
+                    if (!v.parts.empty()) v.parts[0]->dirty |= 1;
+                }
+            }
+        }
+        if (now < m.avoid_until && want > 0) steer = m.avoid, want = std::min(want, 4.f);  // a wall to one side ahead
+        if (now < v.reverse_until) want = -4, steer = m.reverse_turn;
+        if (waiting) want = 0, steer = 0;
+        v.speed += std::clamp(want - v.speed, -9 * dt, 4 * dt);
+        float rate = 0.25f + std::min(std::fabs(v.speed), 6.f) * 0.12f;  // a tracked vehicle turns on the spot
+        v.yaw = Turn(v.yaw + std::clamp(steer, -rate * dt, rate * dt));
+        Vec3 forward{std::sin(v.yaw), 0, std::cos(v.yaw)};
+        Vec3 next = v.pos + forward * (v.speed * dt);
+        float reach = v.speed >= 0 ? 3.5f : -3.5f;
+        Vec3 side{forward.z, 0, -forward.x};
+        if (std::fabs(v.speed) > 0.05f)
+            for (float s : {0.f, 1.1f, -1.1f}) {
+                Guest::Hit h = guest.Ray(v.pos + side * s + Vec3{0, 1.3f, 0}, v.pos + side * s + forward * reach + Vec3{0, 1.3f, 0},
+                                         Guest::kAll & ~Guest::kSoldiers);
+                if (!h.hit || (h.entity && v.obj && h.entity == v.obj + 4)) continue;
+                // the ground rising ahead is not a wall: a surface that faces up enough to drive on. A wall, a barrier
+                // or another vehicle faces sideways.
+                bool vehicle = false;
+                for (auto& owned : vehicles_) vehicle |= owned->obj && h.entity == owned->obj + 4;
+                if (!vehicle && h.normal.y > 0.6f) continue;
+                if (s != 0 && reach > 0 && (h.at - v.pos).Flat() > 1.8f) {  // a wall ahead to one side: turn away from it
+                    m.avoid = s > 0 ? -1.f : 1.f, m.avoid_until = now + 0.6;
+                    v.speed = std::min(v.speed, 4.f);
+                    continue;
+                }
+                next = v.pos, v.speed = 0;
+                break;
+            }
+        if (std::fabs(v.speed) > 0.05f && v.type != 0xC) {  // a land vehicle keeps out of the water
+            Vec3 probe = v.pos + forward * (v.speed >= 0 ? 4.f : -4.f);
+            Guest::Hit g = guest.Ray(probe + Vec3{0, 3, 0}, probe - Vec3{0, 8, 0}, 1 | 2);
+            if (!g.hit || g.at.y < nav.water + 0.2f) next = v.pos, v.speed = 0;
+        }
+        float left = m.flag >= 0 ? (flags_[size_t(m.flag)].pos - v.pos).Flat() : 0;
+        if (left < m.car_best - 12) m.car_best = left, m.car_stuck = 0;  // real progress
+        if (std::fabs(v.speed) < 0.6f && want > 0) {
+            if (!v.stuck_since) v.stuck_since = now;
+            if (now - v.stuck_since > 1.5) {  // back off at an angle, then find a way from there
+                v.reverse_until = now + 2.2, v.stuck_since = 0, m.car_stuck++;
+                m.reverse_turn = steer >= 0 ? -1.f : 1.f;
+                m.path.clear(), m.wants_path = true, m.goal = flags_[size_t(m.flag)].pos;
+            }
+        } else if (want <= 0 || std::fabs(v.speed) > 1) {
+            v.stuck_since = 0;
+        }
+        Place(v, next);
+        b.pos = v.pos, b.vel = forward * v.speed, b.yaw = Turn(-v.yaw);
+        b.ghost->dirty |= 4;
+    }
+
+    // The vehicle at a spot on the ground, tilted as the ground is.
+    void Place(Vehicle& v, const Vec3& at) {
+        constexpr uint32_t kGround = 1 | 2;  // the land and what is built on it, no vehicles or soldiers
+        auto height = [&](float x, float z) {
+            Guest::Hit h = guest.Ray({x, at.y + 4, z}, {x, at.y - 30, z}, kGround);
+            return h.hit ? h.at.y : at.y;
+        };
+        Vec3 f{std::sin(v.yaw), 0, std::cos(v.yaw)}, r{f.z, 0, -f.x};
+        float centre = height(at.x, at.z);
+        auto near = [centre](float h) { return std::fabs(h - centre) > 1.2f ? centre : h; };  // a wall or a drop: not the ground it stands on
+        float front = near(height(at.x + f.x * 2, at.z + f.z * 2)), back = near(height(at.x - f.x * 2, at.z - f.z * 2));
+        float right = near(height(at.x + r.x * 1.2f, at.z + r.z * 1.2f)), left = near(height(at.x - r.x * 1.2f, at.z - r.z * 1.2f));
+        v.pos = {at.x, (centre * 2 + front + back + left + right) / 6 + v.rest, at.z};
+        v.pitch = std::atan2(back - front, 4.f);  // TODO: sign checked by eye
+        v.roll = std::atan2(right - left, 2.4f);
+        if (!v.parts.empty()) v.parts[0]->dirty |= 1;
+    }
+
+    void GetOutBot(Player& p, double now) {
+        Body& b = *p.body;
+        Vehicle& v = *b.vehicle;
+        v.seats[size_t(b.seat)].rider = -1;
+        if (b.seat == 0) v.speed = 0;
+        Vec3 side{std::cos(v.yaw), 0, -std::sin(v.yaw)}, back{-std::sin(v.yaw), 0, -std::cos(v.yaw)};
+        float out = b.seat % 2 ? -3.2f : 3.2f;
+        b.pos = guest.Ground(v.pos + side * out + back * (float(b.seat / 2) * 2.5f) + Vec3{0, 2, 0}, 0);
+        b.vehicle = nullptr, b.seat = -1, b.seated = false, b.outside = false;
+        b.ghost->dirty |= 4;
+        p.mind.path.clear(), p.mind.wants_path = true, p.mind.next_car = now + 20;
+    }
+
+    // Bots' seats as the client takes them: in once the soldier is attached to the seat, out once he is in the world.
+    void Riders() {
+        uint32_t root = R32(guest.World() + 0x48);
+        for (Player& p : players_) {
+            if (!p.bot || !p.Alive()) continue;
+            Body& b = *p.body;
+            uint32_t s = SoldierOf(p);
+            if (!s) continue;
+            uint32_t on = R32(s + 0x88);
+            if (b.vehicle && !b.seated) {
+                const Ghost* sim = b.vehicle->seats[size_t(b.seat)].sim;
+                uint32_t net = link.Known(sim) ? guest.Net(sim->id) : 0;
+                if (net && (on == net || on == net + 0x14)) b.seated = true, possession_->dirty |= 1u << p.slot;
+            } else if (!b.outside && on == root) {
+                b.outside = true, possession_->dirty |= 1u << p.slot;
+            }
+        }
+    }
+
+    uint32_t PlayerObject(const Player& p) {
+        uint32_t net = guest.Net(link.Ref(p.ghost));
+        return net ? net - 0x60 : 0;
+    }
+    // the client's matrix of a component: rows x, y, z and the position
+    uint32_t Matrix(uint32_t component) {
+        uint32_t ecx = guest.ctx->ecx;
+        guest.ctx->ecx = component;
+        uint32_t m = CallGuest(*guest.ctx, 0x181303, {});
+        guest.ctx->ecx = ecx;
+        return m;
+    }
+    // where the client has a vehicle: its rigid body when it simulates it, else what it draws
+    void ReadVehicle(Vehicle& v) {
+        uint32_t root = R32(v.obj + 0x100), m = Matrix(root);
+        float x0 = RF(m), x1 = RF(m + 4), x2 = RF(m + 8), n1 = RF(m + 20), f1 = RF(m + 36);
+        v.yaw = std::atan2(-x2, x0), v.pitch = std::asin(std::clamp(x1, -1.f, 1.f)), v.roll = std::atan2(-f1, n1);
+        uint32_t actor = R32(root + 0x8C), body = actor ? R32(actor + 0xBC) : 0;
+        v.pos = body ? Vec3{RF(body + 0x34), RF(body + 0x38), RF(body + 0x3C)} : Vec3{RF(m + 48), RF(m + 52), RF(m + 56)};
+    }
+
+    void Ride(Player& me, double now) {
+        uint32_t buttons = game::g_play_buttons, pressed = buttons & ~last_buttons_;
+        last_buttons_ = buttons;
+        if (!me.Alive() || players_.empty()) return;
+        Body& b = *me.body;
+        uint32_t soldier = LocalSoldier(), player = PlayerObject(me), c = guest.Connection();
+        if (!soldier || !player || !c) return;
+        switch (ride_) {
+        case kOnFoot:
+            if (pressed & kInteract) GetIn(me);
+            break;
+        case kGetIn: {
+            Seat& seat = b.vehicle->seats[size_t(b.seat)];
+            if (!b.seated && link.Known(seat.sim)) {
+                uint32_t parent = R32(soldier + 0x88), sim = guest.Net(seat.sim->id);
+                if (parent && (parent == sim || parent == sim + 0x14)) b.seated = true, possession_->dirty |= 1u << me.slot;
+            }
+            if (b.seated && R32(player + 0x88) == b.vehicle->obj && R32(player + 0x8C) == uint32_t(b.seat)) {
+                if (seat.open) ride_ = kDriving;
+                else ride_ = kGrant, grant_ = true, next_grant_ = 0;
+            }
+            break;
+        }
+        case kGrant:
+            if (R32(c + 0x84C) == b.vehicle->obj) {
+                ride_ = kDriving, grant_ = false;
+                if (b.seat == 0) b.vehicle->human = true;
+                if (!b.vehicle->seats[size_t(b.seat)].open) StartEngine(*b.vehicle);
+            }
+            break;
+        case kDriving: {
+            Vehicle& v = *b.vehicle;
+            ReadVehicle(v);
+            b.pos = v.pos;
+            if (!v.parts.empty()) v.parts[0]->dirty |= 1;  // what the vehicle goes back to when the client lets go of it
+            if (pressed & kInteract) GetOut(me);
+            break;
+        }
+        case kGetOut:
+            if (!b.outside) {
+                if (R32(soldier + 0x88) == R32(guest.World() + 0x48)) b.outside = true, possession_->dirty |= 1u << me.slot;
+            } else if (R32(player + 0x88) == soldier + 8) {
+                ride_ = kOnFoot, next_correction_ = 0;
+            }
+            break;
+        }
+        if (ride_ == kOnFoot && !b.kept.empty() && (R8(soldier + 0xCC) & 1)) {  // the client runs the soldier again
+            Magazines(soldier, &b.kept);
+            b.kept.clear();
+        }
+    }
+
+    // The engine's state comes with the correction that gives the player the vehicle, which sends none: start it
+    // here (physics actor +0xD8: 0 off, 3 starting, 4 running; +0xDC the time left to start).
+    void StartEngine(Vehicle& v) {
+        std::function<void(uint32_t)> visit = [&](uint32_t c) {
+            uint32_t actor = R32(c) == 0x4174F8 ? R32(c + 0x8C) : 0;
+            if (actor && R32(actor + 0xD8) != 3 && R32(actor + 0xD8) != 4) W32(actor + 0xD8, 3), W32(actor + 0xDC, 0);
+            for (uint32_t k = 0; k < R8(c + 0x74); k++) visit(R32(R32(c + 0x70) + 4 * k));
+        };
+        visit(R32(v.obj + 0x100));
+    }
+
+    void GetIn(Player& me) {
+        Body& b = *me.body;
+        Vehicle* best = nullptr;
+        float nearest = 9;  // from the vehicle's middle: a tank is long
+        for (auto& owned : vehicles_) {
+            Vehicle& v = *owned;
+            if (!v.obj || v.seats.empty() || v.health <= 0 || v.gone) continue;
+            uint32_t m = Matrix(R32(v.obj + 0x100));
+            float d = (Vec3{RF(m + 48), RF(m + 52), RF(m + 56)} - b.pos).Length();
+            if (d < nearest) nearest = d, best = &v;
+        }
+        if (!best) return;
+        for (size_t i = 0; i < best->seats.size(); i++) {
+            Seat& seat = best->seats[i];
+            if (seat.rider >= 0 || !link.Known(seat.sim)) continue;
+            seat.rider = me.slot;
+            b.vehicle = best, b.seat = int(i), b.seated = false;
+            b.ghost->dirty |= 4;
+            ride_ = kGetIn, release_ = true;
+            b.kept = Magazines(LocalSoldier());
+            return;
+        }
+    }
+
+    void GetOut(Player& me) {
+        Body& b = *me.body;
+        Vehicle& v = *b.vehicle;
+        v.seats[size_t(b.seat)].rider = -1;
+        Vec3 side{std::cos(v.yaw), 0, -std::sin(v.yaw)};  // the vehicle's left
+        b.pos = guest.Ground(v.pos + side * 3.5f + Vec3{0, 3, 0}, 0);
+        if (Aircraft(v.type) && v.pos.y - b.pos.y > 4) b.pos = v.pos + side * 3.5f - Vec3{0, 1, 0};  // in the air: he falls from there
+        b.vehicle = nullptr, b.seat = -1, b.seated = false, b.outside = false;
+        b.ghost->dirty |= 4;
+        ride_ = kGetOut, release_ = true;
+    }
+
+    void ReadVehicles() {
+        vehicle_templ_.clear();
+        std::map<uint32_t, std::string> names;
+        for (std::string_view full : kVehicleNames) {
+            std::string record(full.substr(full.find(':') + 1));
+            names[ResHash(full)] = record;
+            names.emplace(ResHash(record), record + " (by record)");
+        }
+        uint32_t list = R32(0x45C484);
+        if (!list) return;
+        uint32_t begin = R32(list + 0x28), end = R32(list + 0x2C);
+        for (uint32_t i = 0; begin + 4 * i < end && i < 256; i++) {
+            uint32_t e = R32(begin + 4 * i);
+            if (!e || R32(e + 0xC) != i || !R32(e)) continue;
+            uint32_t type = R32(R32(e) + 0x28);
+            auto it = names.find(R32(e + 8));
+            if (it == names.end() || type < 3 || type > 0xD) continue;
+            std::string record = it->second;
+            if (size_t at = record.find(" (by record)"); at != std::string::npos) record.resize(at);
+            vehicle_templ_[record] = int(i), vehicle_type_[int(i)] = int(type);
+        }
+    }
+
+    void MakeVehicles() {
+        std::vector<std::pair<Vec3, int>> taken;  // where each stands, and its type
+        for (const VehicleSpot& s : VehicleSpots(level_)) {
+            auto it = vehicle_templ_.find(s.record);
+            if (it == vehicle_templ_.end()) {
+                continue;
+            }
+            int type = vehicle_type_[it->second];
+            Vec3 at;
+            float yaw = 0;
+            if (!FindRoom(type, s, taken, at, yaw)) {
+                continue;
+            }
+            taken.push_back({at, type});
+            Vehicle* v = vehicles_.emplace_back(std::make_unique<Vehicle>()).get();
+            v->record = s.record, v->templ = it->second, v->team = s.team, v->type = type;
+            v->pos = v->home = at;
+            v->yaw = v->home_yaw = yaw;
+            MakeVehicleGhost(*v);
+        }
+    }
+
+    // Somewhere for a vehicle to stand: near its spot if it has one, else around its side's base on the side that
+    // faces the middle of the map; facing the middle.
+    bool FindRoom(int type, const VehicleSpot& s, const std::vector<std::pair<Vec3, int>>& taken, Vec3& at, float& yaw) {
+        const std::vector<FlagSpot>& flags = kLevels[level_].flags;
+        Vec3 base{}, middle{};
+        int n = 0;
+        for (const FlagSpot& f : flags) {
+            if (f.base && f.owner == s.team) base = f.pos;
+            if (!f.base) middle = middle + f.pos, n++;
+        }
+        if (n) middle = middle * (1.f / float(n));
+        bool boat = type == 0xC, air = Aircraft(type);
+        struct Try {
+            Vec3 at;
+            float score;
+        };
+        std::vector<Try> tries;
+        Vec3 toward = middle - base;
+        float ahead = std::atan2(toward.x, toward.z);
+        if (s.x != 0 || s.z != 0) {
+            for (float r = 0; r <= 36; r += 3)
+                for (int k = 0; k < (r == 0 ? 1 : 12); k++) {
+                    float a = float(k) * 0.5235988f;
+                    tries.push_back({{s.x + std::sin(a) * r, 0, s.z + std::cos(a) * r}, r});
+                }
+        }
+        float from = boat ? 25.f : 18.f, to = boat ? 600.f : air ? 140.f : 110.f, step = boat ? 15.f : 6.f;
+        for (float r = from; r <= to; r += step)
+            for (int k = 0; k < 16; k++) {
+                float a = float(k) * 0.3926991f, off = std::fabs(Turn(a - ahead));
+                tries.push_back({{base.x + std::sin(a) * r, 0, base.z + std::cos(a) * r}, 1000 + r + off * (boat ? 10.f : 25.f)});
+            }
+        std::stable_sort(tries.begin(), tries.end(), [](const Try& a, const Try& b) { return a.score < b.score; });
+        for (int pass = 0; pass < 2; pass++)  // the second time, rougher ground will do
+        for (Try& t : tries) {
+            Vec3 p = t.at;
+            bool near = false;
+            for (const FlagSpot& f : flags)  // the soldiers' spawn ring
+                if ((f.pos - p).Flat() < (air ? 22.f : 16.f)) near = true;
+            for (const auto& [q, other] : taken) {
+                bool big = air || Aircraft(other);
+                if ((q - p).Flat() < (big ? 22.f : boat || other == 0xC ? 18.f : 9.f)) near = true;
+            }
+            if (near) continue;
+            Vec3 d = middle - p;
+            float y = std::atan2(d.x, d.z);
+            if (Fits(type, p, y, pass == 1)) {
+                at = p, yaw = y;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Level, open ground (or deep water) the size of the vehicle, nothing built over it or in its way.
+    bool Fits(int type, Vec3& at, float yaw, bool rough = false) {
+        bool boat = type == 0xC, air = Aircraft(type);
+        float length = air ? 8.f : boat ? 7.f : type == 3 || type == 4 || type == 6 ? 4.5f : 3.f;
+        float wide = air ? 8.f : boat ? 3.f : type == 3 || type == 4 || type == 6 ? 2.2f : 1.5f;
+        Vec3 f{std::sin(yaw), 0, std::cos(yaw)}, r{f.z, 0, -f.x};
+        float lo = 1e9f, hi = -1e9f, middle = 0;
+        for (int i = -1; i <= 1; i++)
+            for (int j = -1; j <= 1; j++) {
+                Vec3 p = at + f * (length * float(i)) + r * (wide * float(j));
+                Guest::Hit any = guest.Ray({p.x, 300, p.z}, {p.x, -150, p.z}, 1 | 2);
+                if (!any.hit) return false;
+                Guest::Hit land = guest.Ray({p.x, 300, p.z}, {p.x, -150, p.z}, 1);
+                if (!land.hit || any.at.y > land.at.y + 0.4f) return false;  // on a roof, a crate, a bridge
+                lo = std::min(lo, any.at.y), hi = std::max(hi, any.at.y);
+                if (i == 0 && j == 0) middle = any.at.y;
+            }
+        if (boat) {
+            if (hi > nav.water - (rough ? 0.8f : 1.5f)) return false;
+            at.y = nav.water;
+            return true;
+        }
+        if (lo < nav.water + 0.5f || hi - lo > (air ? 1.5f : Armoured(type) ? 1.1f : 1.4f) * (rough ? 1.8f : 1.f)) return false;
+        at.y = middle;
+        float pad = air ? 1.f : 1.2f;
+        Vec3 corner[4] = {at + f * (length + pad) + r * (wide + pad), at + f * (length + pad) - r * (wide + pad),
+                          at - f * (length + pad) - r * (wide + pad), at - f * (length + pad) + r * (wide + pad)};
+        for (float h : {1.1f, 2.4f})
+            for (int i = 0; i < 4; i++)
+                if (guest.Ray(corner[i] + Vec3{0, h, 0}, corner[(i + 1) % 4] + Vec3{0, h, 0}, 2).hit) return false;
+        if (air && guest.Ray(at + Vec3{0, 2, 0}, at + Vec3{0, 40, 0}, 1 | 2).hit) return false;  // open sky
+        return true;
+    }
+
+    // ---- vehicles hurt, wrecked, made again
+
+    static bool Aircraft(int type) { return type >= 9 && type <= 0xB; }
+    // the gun a land vehicle's driver works: a tank's cannon, an APC's 30 mm
+    struct VehicleGun {
+        float range, interval;  // m; s between rounds
+        int burst;              // rounds before a pause
+        float soldier, armour, light;  // damage a round does to a soldier, a tank or APC, anything else
+        float blast;            // a shell's blast radius (it does the soldiers' damage), 0 for none
+    };
+    static const VehicleGun* DriverGun(int type) {
+        static const VehicleGun kCannon{190, 3.8f, 1, 0, 30, 60, 6.5f};
+        static const VehicleGun k30mm{130, 0.22f, 5, 30, 3, 9, 0};
+        switch (type) {
+        case 4: return &kCannon;
+        case 3: case 6: return &k30mm;
+        default: return nullptr;
+        }
+    }
+    static bool Armoured(int type) { return type == 3 || type == 4 || type == 6; }
+    const VehicleGun* GunInHand(const Player& p) const {  // a driver's, if he drives something armed
+        const Body* b = p.body.get();
+        return b && b->vehicle && b->seat == 0 ? DriverGun(b->vehicle->type) : nullptr;
+    }
+    static float BulletDamage(int type) {
+        switch (type) {
+        case 8: return 2.5f;   // a car
+        case 5: return 1.6f;   // a 4x4
+        case 9: case 0xA: case 0xB: case 0xC: return 0.8f;  // helicopters, boats
+        default: return 0.f;   // armour: bullets do nothing
+        }
+    }
+    static float BlastFactor(int type) {
+        switch (type) {
+        case 4: return 0.35f;           // a tank
+        case 3: case 6: return 0.5f;   // an APC
+        default: return 1.f;
+        }
+    }
+    static double RespawnDelay(int type) {
+        switch (type) {
+        case 4: return 45;
+        case 3: case 6: case 0xC: return 30;
+        case 9: case 0xA: case 0xB: return 60;
+        default: return 20;
+        }
+    }
+    int SideOf(const Vehicle& v) const {  // whoever is in it, else the side it belongs to
+        for (const Seat& seat : v.seats)
+            if (seat.rider >= 0) return players_[size_t(seat.rider)].team;
+        return v.team;
+    }
+    bool Empty(const Vehicle& v) const {
+        for (const Seat& seat : v.seats)
+            if (seat.rider >= 0) return false;
+        return true;
+    }
+
+    void HurtVehicle(Vehicle& v, float damage, Player* by) {
+        if (v.health <= 0 || damage <= 0 || v.gone || round_over_) return;
+        if (by && SideOf(v) == by->team && !Empty(v)) return;  // no harm to friends
+        v.health -= damage;
+        v.ghost->dirty |= 1;
+        for (const Seat& seat : v.seats)  // whoever is in it knows they are under fire
+            if (seat.rider >= 0 && by) {
+                Player& p = players_[size_t(seat.rider)];
+                p.mind.alarmed = Now();
+                if (p.mind.target < 0) p.mind.target = by->slot, p.mind.seen_at = by->body->pos, p.mind.seen_since = Now();
+            }
+        if (v.health <= 0) WreckVehicle(v, by);
+    }
+
+    void WreckVehicle(Vehicle& v, Player* by) {
+        v.health = 0, v.speed = 0;
+        v.ghost->dirty |= 1;
+        v.wreck_until = Now() + 12;
+        for (Seat& seat : v.seats)
+            if (seat.rider >= 0) {
+                Player& p = players_[size_t(seat.rider)];
+                if (p.Alive()) Kill(p, by && by != &p ? by : nullptr, {0, 1, 0});
+                seat.rider = -1;
+            }
+        if (by && by->team != v.team) by->score += 5, by->ghost->dirty |= 2;
+    }
+
+    // Its ghosts go: the client takes the vehicle out of the world.
+    void RemoveVehicle(Vehicle& v) {
+        for (Player& p : players_) {
+            if (p.body && p.body->vehicle == &v) LeaveSeat(p);
+            if (p.mind.car == &v) p.mind.car = nullptr, p.mind.car_seat = 0;
+        }
+        v.claimed = -1;
+        for (Seat& seat : v.seats)
+            if (seat.sim) link.Destroy(seat.sim);
+        for (auto it = v.parts.rbegin(); it != v.parts.rend(); ++it) link.Destroy(*it);
+        link.Destroy(v.ghost);
+        v.parts.clear(), v.seats.clear();
+        v.obj = 0, v.built = false, v.gone = true, v.wreck_until = 0, v.empty_since = 0;
+    }
+
+    void RespawnVehicle(Vehicle& v) {
+        v.gone = false, v.respawn_at = 0;
+        v.health = 100, v.speed = 0, v.fall = 0;
+        v.shots = 0, v.burst = 0, v.next_shot = 0, v.stuck_since = 0, v.reverse_until = 0, v.wait_until = 0, v.human = false, v.shunned_until = 0;
+        v.pos = v.home, v.yaw = v.home_yaw, v.pitch = v.roll = 0;
+        MakeVehicleGhost(v);
+    }
+
+    // Each tick: wrecks cleared away, vehicles made again, abandoned ones taken back, empty aircraft brought down.
+    void Vehicles(double now, float dt) {
+        for (auto& owned : vehicles_) {
+            Vehicle& v = *owned;
+            if (v.wreck_until && now > v.wreck_until) {
+                RemoveVehicle(v);
+                v.respawn_at = now + RespawnDelay(v.type);
+            }
+            if (v.gone) {
+                bool clear = true;
+                for (const Player& p : players_)
+                    if (p.Alive() && (p.body->pos - v.home).Length() < 5) clear = false;
+                for (const auto& other : vehicles_)
+                    if (other.get() != &v && !other->gone && (other->pos - v.home).Length() < 6) clear = false;
+                if (now > v.respawn_at && clear) RespawnVehicle(v);
+                continue;
+            }
+            if (!v.built || v.health <= 0) continue;
+            if (v.type != 0xC && !Aircraft(v.type) && v.pos.y < nav.water - 1.2f) {  // drowned
+                WreckVehicle(v, nullptr);
+                continue;
+            }
+            bool empty = Empty(v);
+            // left far from home with nobody of its side near: back home after a while
+            bool near = false;
+            for (const Player& p : players_)
+                if (p.Alive() && p.team == v.team && (p.body->pos - v.pos).Flat() < 20) near = true;
+            if (empty && !near && (v.pos - v.home).Flat() > 30) {
+                if (!v.empty_since) v.empty_since = now;
+                if (now - v.empty_since > 60) {
+                    RemoveVehicle(v);
+                    v.respawn_at = now + 3;
+                    continue;
+                }
+            } else {
+                v.empty_since = 0;
+            }
+            // an empty aircraft comes down; hard, it breaks
+            if (empty && Aircraft(v.type)) {
+                Guest::Hit h = guest.Ray(v.pos + Vec3{0, 0.5f, 0}, v.pos - Vec3{0, 200, 0}, 1 | 2);
+                float above = h.hit ? v.pos.y - h.at.y - v.rest : 0;
+                if (above > 0.3f) {
+                    v.fall += 9.8f * dt;
+                    v.pos.y -= std::min(above, v.fall * dt);
+                    if (!v.parts.empty()) v.parts[0]->dirty |= 1;
+                } else if (v.fall > 0) {
+                    if (v.fall > 14 || v.pos.y < nav.water - 1.2f) WreckVehicle(v, nullptr);
+                    v.fall = 0;
+                    Place(v, v.pos);
+                }
+            }
+        }
+    }
+
+    void MakeVehicleGhost(Vehicle& vehicle) {
+        Vehicle* v = &vehicle;
+        {
+            v->ghost = Make(kVehicle, 1 | 8, [](BitWriter& w) { w.B(true); }, [v](BitWriter& w, uint32_t m) {
+                w.B(m & 1);
+                if (m & 1) w.U(uint32_t(std::clamp(int(std::ceil(v->health)), 0, 100)), 7);
+                w.B(false), w.B(false);
+                w.B(m & 8);
+                if (m & 8) w.B(false);  // in the world, not attached to anything
+            }, v->templ);
+        }
+    }
+
+    // Once the client has made a vehicle, its parts: one ComponentGhost for each component that wants one. The
+    // vehicle goes into the world when the last arrives.
+    void BuildVehicles() {
+        for (auto& owned : vehicles_) {
+            Vehicle* v = owned.get();
+            if (v->built) SeatSims(*v);
+            if (v->built || !link.Known(v->ghost)) continue;
+            uint32_t net = guest.Net(v->ghost->id);
+            if (!net) continue;
+            v->built = true;
+            VehicleTree& t = trees_[v->templ];
+            if (t.units.empty()) ReadTree(net - 0x84, t, v->record);
+            if (!t.ok) continue;
+            v->obj = net - 0x84;
+            ReadSeats(*v);
+            for (size_t k = 0; k < t.units.size(); k++) {
+                uint8_t index = t.units[k];
+                bool root = k == 0;
+                v->parts.push_back(Make(kComponent, root ? 1 : 0, [this, v, index](BitWriter& w) {
+                    w.U(index, 8), w.U(link.Ref(v->ghost), 10);
+                }, [this, v](BitWriter& w, uint32_t m) {
+                    w.B(false);  // at the packet's time
+                    w.B(m & 1);
+                    if (m & 1) WritePose(w, *v);
+                    w.B(false), w.B(false), w.B(false);
+                }));
+            }
+        }
+    }
+
+    // The seats, and where each is in the tree. A soldier in a seat is attached to a ClientSimulation made for it.
+    void ReadSeats(Vehicle& v) {
+        std::vector<uint32_t> units;
+        std::function<void(uint32_t)> visit = [&](uint32_t c) {
+            if (!guest.Method(c, 0x74) || R8(c + 0x75) != 0xFF) units.push_back(c);
+            for (uint32_t k = 0; k < R8(c + 0x74); k++) visit(R32(R32(c + 0x70) + 4 * k));
+        };
+        visit(R32(v.obj + 0x100));
+        uint32_t list = R32(v.obj + 0xAC);
+        int count = int((R32(v.obj + 0xB0) - list) / 4);
+        for (int i = 0; i < count; i++) {
+            Seat& seat = v.seats.emplace_back();
+            seat.entry = R32(list + 4 * i);
+            seat.open = R32(seat.entry) == 0x42B9B8;
+            for (size_t k = 0; k < units.size() && seat.part < 0; k++) {
+                uint32_t u = units[k];
+                if (R8(u + 0x75) == 0xFF || R32(R32(u + 0x70) + 4 * R8(u + 0x75)) != seat.entry) continue;
+                int n = 0, found = -1;
+                std::function<void(uint32_t)> walk = [&](uint32_t c) {
+                    if (c == seat.entry) found = n;
+                    n++;
+                    for (uint32_t j = 0; j < R8(c + 0x74); j++) {
+                        uint32_t ch = R32(R32(c + 0x70) + 4 * j);
+                        if (R8(ch + 0x75) != 0xFF && R32(R32(ch + 0x70) + 4 * R8(ch + 0x75))) continue;
+                        walk(ch);
+                    }
+                };
+                walk(u);
+                if (found >= 0) seat.part = int(k), seat.index = uint8_t(found);
+            }
+        }
+    }
+
+    // a seat's ClientSimulation, once its part is known to the client
+    void SeatSims(Vehicle& v) {
+        for (size_t i = 0; i < v.seats.size(); i++) {
+            Seat& seat = v.seats[i];
+            if (seat.sim || seat.part < 0 || !link.Known(v.parts[size_t(seat.part)])) continue;
+            Ghost* part = v.parts[size_t(seat.part)];
+            uint8_t index = seat.index;
+            seat.sim = Make(kSimulation, 0, [this, part, index](BitWriter& w) { w.U(link.Ref(part), 10), w.B(false), w.U(index, 8); }, nullptr);
+        }
+    }
+
+    void ReadTree(uint32_t obj, VehicleTree& t, const std::string& name) {
+        uint32_t root = R32(obj + 0x100);
+        int need = R8(obj + 0x114), n = 0;
+        t.seats = int((R32(obj + 0xB0) - R32(obj + 0xAC)) / 4);
+        std::function<void(uint32_t, int)> visit = [&](uint32_t c, int depth) {
+            int index = n++;
+            uint32_t parent = guest.Method(c, 0x74);
+            bool unit = !parent || R8(c + 0x75) != 0xFF;
+            if (unit) t.units.push_back(uint8_t(index));
+            for (uint32_t k = 0; k < R8(c + 0x74); k++) visit(R32(R32(c + 0x70) + 4 * k), depth + 1);
+        };
+        visit(root, 0);
+        bool known = true;
+        std::function<void(uint32_t)> walk = [&](uint32_t c) {
+            uint32_t vt = R32(c);
+            t.walk.push_back(vt), t.tracks.push_back(vt == 0x42AE28 && R32(c + 0x128));
+            if (vt == 0x418750) known = false;  // a rigid part: its frame is not known yet
+            for (uint32_t k = 0; k < R8(c + 0x74); k++) {
+                uint32_t ch = R32(R32(c + 0x70) + 4 * k);
+                uint8_t entry = R8(ch + 0x75);
+                if (entry != 0xFF && R32(R32(ch + 0x70) + 4 * entry)) continue;  // it has its own ghost
+                walk(ch);
+            }
+        };
+        walk(root);
+        t.ok = need > 0 && int(t.units.size()) == need && known;
+        if (!t.ok) LOGE("bots: vehicle %s can't be sent (%d of %d ghosts, rigid part %d)", name.c_str(), int(t.units.size()), need, !known);
+    }
+
+    static void EulerQ(BitWriter& w, float a, float b, float c) {
+        const float scale[3] = {3.1415927f, 1.5707964f, 3.1415927f};
+        const float v[3] = {a, b, c};
+        for (int i = 0; i < 3; i++) {
+            int q = std::clamp(int(std::lround(v[i] / scale[i] * 511)), -511, 511);
+            w.B(q != 0);
+            if (q) w.U(uint32_t(q) & 0x3FF, 10);
+        }
+    }
+
+    // the root's motion data: every component in its walk writes its own part, in tree order
+    void WritePose(BitWriter& w, const Vehicle& v) {
+        const VehicleTree& t = trees_[v.templ];
+        auto wheel = [&w] { w.B(false), w.B(true), w.U(0, 2), w.B(false); };  // no steering, off the ground, still
+        int weapon = 0;
+        for (size_t i = 0; i < t.walk.size(); i++) {
+            switch (t.walk[i]) {
+            case 0x4174F8:  // PhysicsBody
+                EulerQ(w, Turn(v.yaw), v.pitch, Turn(v.roll));
+                w.Pos(v.pos);
+                w.U(0, 3), w.U(0, 3);  // not moving, not turning
+                break;
+            case 0x418250: wheel(); break;
+            case 0x42AE28:
+                if (t.tracks[i]) wheel();
+                break;
+            case 0x42B728: w.B(false); break;                                // locking
+            case 0x42B830: w.B(false); break;                                // engine off
+            case 0x42BD60: w.U(0, 16), w.B(false), w.B(true), w.B(false); break;  // rotor still
+            case 0x42C0F8: w.B(false), w.B(false), w.B(true); break;             // wing
+            case 0x42C4A0:  // a weapon: the driver's is the first; its count of rounds, or idle
+                if (weapon++ == 0 && v.shots && !v.human) w.B(true), w.U(uint32_t(v.shots) & 63, 6), w.B(false), w.B(false);
+                else w.B(false), w.U(0, 2), w.B(false), w.B(false);
+                break;
+            }
+        }
     }
 
     void Menu(int state) {
@@ -660,7 +1770,7 @@ private:
 
     // ---- life and death
 
-    void Spawn(Player& p, const Vec3& at, float yaw) {
+    void Spawn(Player& p, Vec3 at, float yaw) {
         p.body = std::make_shared<Body>();
         p.mind = {};
         p.mind.next_look = Now() + Random(0.2f, 1);
@@ -693,9 +1803,16 @@ private:
 
     void WriteMovement(BitWriter& w, const Body& b) {
         w.B(false);  // at the packet's time
-        w.B(false);  // in the world
-        w.U(uint32_t(b.weapon), 4);
-        w.B(true), w.Pos(b.pos);
+        const Ghost* sim = b.vehicle ? b.vehicle->seats[size_t(b.seat)].sim : nullptr;
+        if (link.Known(sim)) {  // in a seat, at its place
+            w.B(true), w.U(link.Ref(sim), 10);
+            w.U(uint32_t(b.weapon), 4);
+            w.B(false);
+        } else {
+            w.B(false);  // in the world
+            w.U(uint32_t(b.weapon), 4);
+            w.B(true), w.Pos(b.pos);
+        }
         w.Rel(b.vel);
         w.U(uint32_t(b.pose), 2), w.U(uint32_t(b.state), 3);
         w.B(false);  // ground material
@@ -726,6 +1843,7 @@ private:
         double now = Now();
         p.body->health = 0, p.body->alive = false;
         p.body->vel = push * 250;
+        LeaveSeat(p);
         p.body->ghost->dirty = 2;
         possession_->dirty |= 1u << p.slot;
         corpses_.push_back({p.body, now + 8});
@@ -855,6 +1973,20 @@ private:
                 W32(sim + 0x3C, clip), W32(sim + 0x40, std::min(clip * (mags - 1), 1000u));
             }
         return true;
+    }
+
+    // Every weapon's clip and spare rounds; with `put`, sets them instead.
+    std::vector<uint32_t> Magazines(uint32_t soldier, const std::vector<uint32_t>* put = nullptr) {
+        std::vector<uint32_t> out;
+        size_t k = 0;
+        for (uint32_t at = soldier ? R32(soldier + 0x158) : 0; at && at < R32(soldier + 0x15C); at += 4)
+            for (uint32_t which : {0x14u, 0x18u}) {
+                uint32_t sim = R32(R32(at) + which);
+                if (!sim || !R32(sim + 8)) continue;
+                if (put && k + 1 < put->size()) W32(sim + 0x3C, (*put)[k]), W32(sim + 0x40, (*put)[k + 1]);
+                out.push_back(R32(sim + 0x3C)), out.push_back(R32(sim + 0x40)), k += 2;
+            }
+        return out;
     }
 
     // ---- grenades, rockets and the like: the client only shows them, they fly here
@@ -996,8 +2128,14 @@ private:
     void Explode(const Vec3& at, float radius, float damage, int owner) {
         if (round_over_) return;
         Player& by = players_[size_t(owner)];
+        for (auto& owned : vehicles_) {
+            Vehicle& v = *owned;
+            if (!v.built || v.health <= 0) continue;
+            float far = std::max(0.f, (v.pos - at).Length() - 2.5f);  // from its side, roughly
+            if (far < radius) HurtVehicle(v, damage * BlastFactor(v.type) * std::min(1.f, 1.25f * (1 - far / radius)) * 0.6f, &by);
+        }
         for (Player& p : players_) {
-            if (!p.Alive() || (p.team == by.team && &p != &by)) continue;
+            if (!p.Alive() || (p.team == by.team && &p != &by) || p.body->vehicle) continue;
             Vec3 d = p.body->pos + Vec3{0, 0.9f, 0} - at, wall;
             float far = d.Length();
             if (far > radius) continue;
@@ -1091,6 +2229,7 @@ private:
         const Player& me = players_[0];
         uint32_t soldier = LocalSoldier();
         if (!soldier || R32(soldier + 0x110) == 0) return false;  // possession not applied yet
+        if (ride_ != kOnFoot) return false;
         if (R8(soldier + 0xCC) & 1) return false;
         BitWriter p;  // the ammunition follows in Arm
         p.Rel(me.body->pos), p.Rel(me.body->pos);
@@ -1122,6 +2261,20 @@ private:
             return;
         }
         double now = Now();
+        if (release_) {  // control of whatever the player steers goes back to the server
+            release_ = false;
+            w.B(true), w.B(true), w.B(false), w.B(false);
+            return;
+        }
+        if (grant_ && now > next_grant_ && players_[0].Alive() && players_[0].body->vehicle) {
+            const Body& b = *players_[0].body;
+            next_grant_ = now + 0.3;
+            // the vehicle's state is not sent: the client keeps its own (sub_00129F7C)
+            w.B(true), w.B(true), w.B(false);
+            w.B(true), w.U(link.Ref(b.vehicle->ghost), 10), w.U(uint32_t(b.seat), 4), w.U(link.Ref(root_), 10);
+            w.U(0, 16);
+            return;
+        }
         if (players_[0].Alive() && link.Known(players_[0].body->ghost) && now > next_correction_) {
             next_correction_ = now + 0.3;
             if (WriteCorrection(w)) return;
@@ -1188,8 +2341,9 @@ private:
         LOGI("bots: next map %s", kLevels[next].name);
         level_ = next;
         running_ = false, changing_ = true;
+        ride_ = kOnFoot, grant_ = false, release_ = false;
         link.DestroyAll();
-        players_.clear(), flags_.clear(), corpses_.clear(), shells_.clear(), strikes_.clear();
+        players_.clear(), flags_.clear(), corpses_.clear(), shells_.clear(), strikes_.clear(), vehicles_.clear(), trees_.clear();
         root_ = possession_ = menu_ = camera_ = overview_ = view_ = nullptr, teams_[0] = teams_[1] = nullptr;
     }
 
@@ -1200,6 +2354,7 @@ private:
         for (Flag& f : flags_) f.owner = f.home, f.attacker = -1, f.raised = f.owner >= 0, f.ghost->dirty |= 1, f.marker->dirty |= 1;
         for (Player& p : players_) {
             if (p.Alive()) {
+                LeaveSeat(p);
                 p.body->alive = false;
                 corpses_.push_back({p.body, 0});
                 possession_->dirty |= 1u << p.slot;
@@ -1233,12 +2388,15 @@ private:
     // the client do this with the seat change, here it is asked for.
     void Controls() {
         uint32_t soldier = LocalControl() ? LocalSoldier() : 0, manager = R32(guest.World() + 0x40);
-        uint32_t list = soldier ? R32(soldier + 8 + 0xAC) : 0, seat = list ? R32(list) : 0;
+        uint32_t list = soldier ? R32(soldier + 8 + 0xAC) : 0, seat = list ? R32(list) : 0, what = soldier + 8, number = 0;
+        const Body* b = players_.empty() || !players_[0].Alive() ? nullptr : players_[0].body.get();
+        if (ride_ == kDriving && b && b->vehicle && !b->vehicle->seats[size_t(b->seat)].open)
+            seat = b->vehicle->seats[size_t(b->seat)].entry, what = b->vehicle->obj, number = uint32_t(b->seat);
         if (!manager || R32(manager + 0xC8) == seat) return;
-        LOGI("bots: the controller goes to %X from %X", seat, R32(manager + 0xC8));
+        LOGE("bots: the controller goes to %X from %X", seat, R32(manager + 0xC8));
         X86Context& ctx = *guest.ctx;
         uint32_t esp = ctx.esp, at = (esp - 32) & ~3u;
-        W32(at, 0), W32(at + 4, seat ? soldier + 8 : 0);  // the seat's number and what it is in
+        W32(at, number), W32(at + 4, seat ? what : 0);  // the seat's number and what it is in
         ctx.esp = at - 16;
         CallGuest(ctx, 0x12CBC4, {at, 0});
         ctx.esp = esp;
@@ -1246,6 +2404,7 @@ private:
 
     void Play(double now, float dt) {
         Controls();
+        BuildVehicles();
         if (round_over_) {
             if (now > round_over_) {
                 int next = NextLevel(level_);
@@ -1257,6 +2416,9 @@ private:
         Respawns(now);
         Player& me = players_[0];
         if (me.Alive()) ReadLocal(me);
+        Ride(me, now);
+        Riders();
+        Vehicles(now, dt);
         for (Player& p : players_)
             if (p.bot && p.Alive()) Think(p, now, dt);
         Shells(now, dt);
@@ -1284,19 +2446,33 @@ private:
 
     void Paths() {
         if (searching_ < 0) {
+            for (Player& p : players_)  // a driver waiting first: it is stopped until it has a way
+                if (searching_ < 0 && p.bot && p.Alive() && p.mind.wants_path && p.body->vehicle && p.body->seat == 0) {
+                    searching_ = p.slot, searched_ = p.body, search_began_ = Now();
+                    nav.wide = 1.7f;
+                    Vec3 from = p.body->vehicle->pos;  // from the ground under it
+                    Guest::Hit h = guest.Ray(from + Vec3{0, 0.3f, 0}, from - Vec3{0, 6, 0}, 1 | 2);
+                    if (h.hit) from.y = h.at.y;
+                    search_goal_ = p.mind.goal;
+                    nav.Begin(from, p.mind.goal);
+                }
             for (size_t i = 0; i < players_.size() && searching_ < 0; i++) {
                 Player& p = players_[next_search_ = (next_search_ + 1) % players_.size()];
                 if (p.bot && p.Alive() && p.mind.wants_path) {
-                    searching_ = p.slot, searched_ = p.body;
+                    searching_ = p.slot, searched_ = p.body, search_began_ = Now();
+                    nav.wide = p.body->vehicle && p.body->seat == 0 ? 1.7f : 0;
+                    search_goal_ = p.mind.goal;
                     nav.Begin(p.body->pos, p.mind.goal);
                 }
             }
             if (searching_ < 0) return;
         }
-        if (!nav.Run(0.0025)) return;
+        if (!nav.Run(nav.wide > 0 ? 0.006 : 0.0025)) return;
         Player& p = players_[size_t(searching_)];
         searching_ = -1;
         if (p.body != searched_ || !p.Alive()) return;
+        bool driving = p.body->vehicle && p.body->seat == 0;
+        if ((p.mind.goal - search_goal_).Length() > 1 || driving != (nav.wide > 0)) return;  // asked again meanwhile
         p.mind.wants_path = false;
         p.mind.path = nav.path, p.mind.at = 1;
         static int n = 0;
@@ -1333,12 +2509,14 @@ private:
     static Vec3 Eye(const Body& b) { return b.pos + Vec3{0, b.pose == 0 ? 1.6f : b.pose == 1 ? 1.05f : 0.4f, 0}; }
 
     bool Sees(Player& p, Player& o) {
-        Vec3 from = Eye(*p.body), to = o.body->pos + Vec3{0, 1.1f, 0}, d = to - from;
-        float length = d.Length();
-        if (length < 1) return true;
-        Guest::Hit h = guest.Ray(from + d * (0.7f / length), to);
+        Vec3 from = p.body->vehicle ? p.body->vehicle->pos + Vec3{0, 2.6f, 0} : Eye(*p.body);
+        Vec3 to = o.body->pos + Vec3{0, 1.1f, 0}, d = to - from;
+        float length = d.Length(), skip = p.body->vehicle ? 5.f : 0.7f;
+        if (length < skip + 0.5f) return true;
+        Guest::Hit h = guest.Ray(from + d * (skip / length), to);
         uint32_t s = SoldierOf(o);
-        return !h.hit || (s && h.entity - s < 0x300);
+        if (!h.hit || (s && h.entity - s < 0x300)) return true;
+        return o.body->vehicle && o.body->vehicle->obj && h.entity == o.body->vehicle->obj + 4;
     }
 
     void Look(Player& p, double now) {
@@ -1346,15 +2524,17 @@ private:
         Body& b = *p.body;
         m.next_look = now + Random(0.15f, 0.3f);
         const Gun& gun = GunOf(p);
+        const VehicleGun* big = GunInHand(p);
+        float range = big ? big->range : gun.range;
         float best = 1e9f;
         int found = -1;
         for (Player& o : players_) {
             if (!o.Alive() || o.team == p.team) continue;
             Vec3 d = o.body->pos - b.pos;
             float flat = d.Flat();
-            if (flat > gun.range) continue;
+            if (flat > range) continue;
             float off = std::fabs(Turn(std::atan2(-d.x, d.z) - b.yaw));
-            if (off > 1.1f && flat > 12 && now - m.alarmed > 2) continue;
+            if (off > 1.1f && flat > 12 && now - m.alarmed > 2 && !big) continue;
             float value = flat * (o.slot == m.target ? 0.6f : 1.f);
             if (value < best && Sees(p, o)) best = value, found = o.slot;
         }
@@ -1417,7 +2597,14 @@ private:
         Body& b = *p.body;
         const Gun& gun = GunOf(p);
         if (now > m.next_look) Look(p, now);
+        if (b.vehicle) {
+            Drive(p, now, dt);
+            return;
+        }
+        if (!b.outside) return;  // getting out
         if (m.flag < 0 || now > m.flag_until) ChooseFlag(p, now);
+        WantVehicle(p, now);
+        if (m.car && !Reach(p, now)) return;
         if (m.flag >= 0 && !m.wants_path && m.at >= m.path.size()) {  // there: hold it until it is ours and quiet
             const Flag& f = flags_[size_t(m.flag)];
             if ((b.pos - f.pos).Flat() > kFlagRadius) m.flag_until = std::min(m.flag_until, now + 2);
@@ -1514,7 +2701,19 @@ private:
     std::vector<Player> players_;
     std::vector<Flag> flags_;
     std::vector<Kit> kits_;
+    std::map<std::string, int> vehicle_templ_;  // record name -> the client's template index
+    std::map<int, int> vehicle_type_;           // template index -> VehicleType
+    std::map<int, VehicleTree> trees_;
+    std::vector<std::unique_ptr<Vehicle>> vehicles_;
+    enum RideState { kOnFoot, kGetIn, kGrant, kDriving, kGetOut } ride_ = kOnFoot;
+    bool release_ = false, grant_ = false;
+    double next_grant_ = 0;
+    uint32_t last_buttons_ = 0;
     std::vector<Corpse> corpses_;
+    double search_began_ = 0;
+    uint32_t last_shell_ = 0;
+    double last_shell_at_ = 0;
+    Vec3 search_goal_;
     std::vector<std::shared_ptr<Shell>> shells_;
     std::vector<Strike> strikes_;
     int searching_ = -1;
@@ -1603,6 +2802,14 @@ X86_EXTERN_FUNC(__imp__sub_0005254D);
 X86_FUNC(sub_0005254D) {
     if (R32(ctx.ecx + 0xD28)) return __imp__sub_0005254D(ctx, base);
     Return(ctx, 1, 2);
+}
+
+// A vehicle's state in a correction that gives the player its controls. The server has no copy of it: the client
+// keeps what it has (Match::WriteMoves sends none).
+X86_EXTERN_FUNC(__imp__sub_00129F7C);
+X86_FUNC(sub_00129F7C) {
+    if (!joined) return __imp__sub_00129F7C(ctx, base);
+    Return(ctx, 0, 4);
 }
 
 // The session's end, told to the Xbox Live session and its player list: in a local match there is neither, and this

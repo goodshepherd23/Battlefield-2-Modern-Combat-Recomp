@@ -62,6 +62,7 @@ void Nav::Begin(const Vec3& from, const Vec3& to) {
     nodes_[key] = {from, 0, 0, false};
     open_.push_back({Guess(from), key});
     best_ = key, best_distance_ = (from - to).Flat();
+    searching_wide_ = wide, start_ = from;
     busy_ = true;
 }
 
@@ -109,6 +110,13 @@ bool Nav::Run(double seconds) {
                     if (ok) cell.open |= uint8_t(1 << i), cell.y[i] = to.y;
                 }
                 if (!ok) continue;
+            }
+            if (searching_wide_ > 0) {  // not kept with the cell: that is a soldier's
+                Vec3 d = to - pos, at;
+                Vec3 side = Vec3{-d.z, 0, d.x} * (searching_wide_ / std::max(0.01f, d.Flat())), up{0, 1.1f, 0}, high{0, 2.1f, 0};
+                rays += 4;
+                if (ray(pos + side + up, to + side + up, at) || ray(pos - side + up, to - side + up, at)) continue;
+                if (ray(pos + side + high, to + side + high, at) || ray(pos - side + high, to - side + high, at)) continue;  // a vehicle is tall
             }
             float cost = g + (to - pos).Length() + std::max(0.f, to.y - pos.y);
             uint32_t k = Key(to);

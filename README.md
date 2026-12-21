@@ -222,13 +222,19 @@ count from the next match. With 0 bots there is no match, and you get the game's
 - **The rules:** hold the flags. Each side starts with 100 tickets and loses one for every death, and more while the
   other side holds more flags. The side that runs out loses, and the next round starts by itself, on the next map.
 - **The bots** take and defend flags, fight each other and you, reload, throw grenades and come back after they die.
+- **Vehicles:** each side has its own at its base: tanks, APCs, jeeps and cars, and on some maps helicopters and
+  boats. Walk up to one and press E (LB) to get in, and again to get out. Bots drive the land vehicles to far-off
+  flags, other bots ride along with them, and tanks and APCs fire their main gun. Vehicles take damage from bullets
+  and blasts, burn out, and come back at their base a little later. One left empty far from its base goes back there
+  too.
 - **Leaving:** press Start (Esc), choose **Exit game** and then **Yes**. You're back at the game's main menu.
 
-**What's missing:** it's on foot only: there are no vehicles, no Capture the Flag and no playing with
-other people, and your score isn't kept. The game was only ever the player's half of multiplayer, so the server and the
-bots are new, written for this port. The level files don't say where the flags were, so each map's five flags were
-placed by hand at its landmarks, using the game's own names for them where there is one. How hard weapons hit and how
-fast flags fall are guesses too, not the original's values.
+**What's missing:** bots don't fly helicopters, take boats or man a vehicle's second gun, and the fixed guns aren't
+there. There's no Capture the Flag and no playing with other people, and your score isn't kept. The game was only ever
+the player's half of multiplayer, so the server and the bots are new, written for this port. The level files don't say
+where the flags were, so each map's five flags were placed by hand at its landmarks, using the game's own names for
+them where there is one. The port also picks where each vehicle parks. How hard weapons hit, how much a vehicle takes
+and how fast flags fall are guesses too, not the original's values.
 
 In the multiplayer menus, use the arrow keys, Enter (A) and Escape (B), or a controller. The controls in a match are the
 same as in single player.
@@ -240,8 +246,9 @@ same as in single player.
 This is a beta. These are known, and most of them are rough edges rather than bugs that stop you playing:
 
 **General**
-- Offline only. Multiplayer is against bots, on foot; online play isn't planned. See
-  [Multiplayer](#multiplayer).
+- Offline only. Multiplayer is against bots; online play isn't planned. See [Multiplayer](#multiplayer).
+- In multiplayer, a bot's vehicle can get stuck on rough ground or buildings. After a few tries the bot gets out and
+  goes on foot.
 - The first launch of each release takes 20–60 seconds while it builds the game code.
 - The pause before the HQ mission briefing can't be skipped.
 - Only the USA version of the game is supported.
