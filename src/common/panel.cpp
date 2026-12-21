@@ -265,6 +265,10 @@ void DrawRows() {
     Heading("MULTIPLAYER");
     changed |= StepNumber("Bots, from the next match", game::g_bots, 0, 15, 1,
                           game::g_bots ? std::to_string(game::g_bots) : std::string("NONE"));
+    static const char* const kMaps[] = {"EVERY MAP IN TURN", "BACKSTAB", "DEADLY PASS", "BRIDGE TOO FAR", "DAMMAGE",
+                                        "HARBOR EDGE", "HONOR", "LITTLE BIG EYE", "MISSILE CRISIS", "COLD FRONT",
+                                        "RUSSIAN BORDER", "SPECIAL OP", "THE BLACK GOLD", "THE NEST"};
+    changed |= StepNumber("Map, from the next match", game::g_bots_map, 0, 13, 1, kMaps[std::min(game::g_bots_map, 13u)]);
 
     Heading("CHEATS");
     changed |= Flag("Infinite health", game::g_cheat_health);

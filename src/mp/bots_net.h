@@ -129,6 +129,8 @@ public:
     Ghost* Create(uint8_t type, int templ = -1);
     void Destroy(Ghost*& ghost);
     void Reset();  // forget all objects
+    void DestroyAll();
+    bool Empty() const { return ghosts_.empty(); }
     bool Known(const Ghost* g) const { return g && g->state == Ghost::Alive; }
     uint16_t Ref(const Ghost* g) const { return Known(g) ? g->id : 0; }
 

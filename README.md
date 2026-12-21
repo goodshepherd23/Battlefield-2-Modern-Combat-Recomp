@@ -36,7 +36,7 @@ my part of it. If you make something better, I'd genuinely love to see it.
 - **No game files are included, and none will ever be provided.** You need your own copy of *Battlefield 2: Modern
   Combat* for the original Xbox (USA version), dumped from a disc you own. Please don't ask for game files, and
   don't share them in issues or discussions.
-- **Offline only.** The campaign and challenge modes are what this port is for, with one multiplayer map to play
+- **Offline only.** The campaign and challenge modes are what this port is for, with the multiplayer maps to play
   against bots (see [Multiplayer](#multiplayer)). Online play and any connection to EA's or
   anyone else's servers are not supported and not planned.
 - **Unofficial.** This project is not affiliated with, endorsed by or connected to Electronic Arts, DICE, Microsoft
@@ -183,6 +183,7 @@ buttons.
 | **Invert mouse Y** | |
 | **Weapon recoil** | On: the game's camera kick while firing comes through. Off: dead-steady aim |
 | **Bots, from the next match** | How many bots play in multiplayer, 0–15 |
+| **Map, from the next match** | Which multiplayer map: every map in turn, or one of the 13 |
 | **Keyboard and mouse** | Rebind every action. *Reset keys to defaults* restores them |
 | **Skip intros** | Straight to the menu, with no logo screens or intro movie |
 | **Texture replacement / dumping** | For texture packs and texture modding |
@@ -214,18 +215,20 @@ Instead, this port lets you play a **Conquest match against bots**, offline, on 
    don't start yourself) and goes straight into a match.
 3. Pick a team, a kit and a spawn point.
 
-Set the number of bots (0 to 15, 15 by default) in **F10 → Multiplayer**. It counts from the next match. With 0 there
-is no match, and you get the game's own sign-in screen.
+All 13 of the game's multiplayer maps are there. By default they come **in turn**: each round is on the next map.
+In **F10 → Multiplayer** you can pick one map to stay on, and set the number of bots (0 to 15, 15 by default). Both
+count from the next match. With 0 bots there is no match, and you get the game's own sign-in screen.
 
 - **The rules:** hold the flags. Each side starts with 100 tickets and loses one for every death, and more while the
-  other side holds more flags. The side that runs out loses, and the next round starts by itself.
+  other side holds more flags. The side that runs out loses, and the next round starts by itself, on the next map.
 - **The bots** take and defend flags, fight each other and you, reload, throw grenades and come back after they die.
 - **Leaving:** press Start (Esc), choose **Exit game** and then **Yes**. You're back at the game's main menu.
 
-**What's missing:** only the map **BackStab**, on foot. There are no vehicles, no Capture the Flag and no playing with
+**What's missing:** it's on foot only: there are no vehicles, no Capture the Flag and no playing with
 other people, and your score isn't kept. The game was only ever the player's half of multiplayer, so the server and the
-bots are new, written for this port: how hard weapons hit and how fast flags fall are guesses, not the original's
-values.
+bots are new, written for this port. The level files don't say where the flags were, so each map's five flags were
+placed by hand at its landmarks, using the game's own names for them where there is one. How hard weapons hit and how
+fast flags fall are guesses too, not the original's values.
 
 In the multiplayer menus, use the arrow keys, Enter (A) and Escape (B), or a controller. The controls in a match are the
 same as in single player.
@@ -237,7 +240,7 @@ same as in single player.
 This is a beta. These are known, and most of them are rough edges rather than bugs that stop you playing:
 
 **General**
-- Offline only. Multiplayer is one map against bots, on foot; online play isn't planned. See
+- Offline only. Multiplayer is against bots, on foot; online play isn't planned. See
   [Multiplayer](#multiplayer).
 - The first launch of each release takes 20–60 seconds while it builds the game code.
 - The pause before the HQ mission briefing can't be skipped.
