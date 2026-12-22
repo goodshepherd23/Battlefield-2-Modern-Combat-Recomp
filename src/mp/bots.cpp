@@ -128,6 +128,9 @@ struct Body {  // a living or dying soldier
     Ghost* ghost = nullptr;
     Vec3 pos, vel;
     float yaw = 0, pitch = 0, health = 100;
+    bool seat_aim = false;              // in an open seat: the client takes his aim in the seat's frame, these
+    float seat_yaw = 0, seat_pitch = 0;
+    double seated_at = 0;               // when the client had him in his seat
     int kit = 0, pose = 0, state = 0, weapon = 0, shots = 0;
     bool reload = false, alive = true, armed = false;
     uint32_t ammo[8] = {};  // the player's, clip and reserve together, by weapon
@@ -463,6 +466,10 @@ struct Seat {
     int shots = 0, burst = 0;    // rounds fired: the client replays the difference
     double next_shot = 0, next_look = 0;
     int target = -1;             // the player its gunner is shooting at
+    bool placed = false;         // an open seat: where the client sits a soldier in it, across and along the vehicle
+    float side = 0, fore = 0, high = 0;
+    bool turned = false;         // and its frame's rows, in the vehicle's (left, up, ahead)
+    Vec3 rows[3];
 };
 struct Vehicle {
     std::string record;
@@ -646,7 +653,7 @@ public:
                     Player* by = nullptr;
                     for (Player& p : players_)
                         if (uint32_t s = SoldierOf(p); s && owner && R32(owner + 8) == R32(s + 0x110)) by = &p;
-                    if (by) HurtVehicle(*owned, BulletDamage(owned->type), by);
+                    if (by && owned.get() != by->body->vehicle) HurtVehicle(*owned, BulletDamage(owned->type), by);
                 }
         }
         if (bullet && contact && running_) ShellLands(bullet, {RF(contact), RF(contact + 4), RF(contact + 8)});
@@ -697,6 +704,13 @@ public:
         Pods pods = PodsOf(v->record);
         Launch(kMissile, v->rocket_templ, me.slot, from + dir * 5, dir * 200, pods.damage, pods.radius, 0);
     }
+    // A bullet ignores only its shooter's own body (1DA408: the entity is not bullet+0x34 = soldier+0xC). A soldier in an
+    // open seat shoots from inside his vehicle, so his rounds pass through it and through those who sit in it.
+    bool SeatPass(uint32_t self, uint32_t entity) const {
+        for (const auto& [shooter, through] : seat_pass_)
+            if (shooter == self && through == entity) return true;
+        return false;
+    }
     // The aim goes over the wire in steps of three degrees, too coarse to hit anything with. Here the game is told the rest.
     void ExactAim(uint32_t angles, uint32_t buffer) {
         if (!running_) return;
@@ -705,7 +719,7 @@ public:
             if (!s) continue;
             for (uint32_t at = R32(s + 0x158); at < R32(s + 0x15C); at += 4)
                 if (buffer - R32(R32(at) + 8) < 0x40) {
-                    WF(angles, p.body->yaw), WF(angles + 4, p.body->pitch);
+                    WF(angles, AimYaw(*p.body)), WF(angles + 4, AimPitch(*p.body));
                     return;
                 }
         }
@@ -986,7 +1000,7 @@ private:
                 return true;
             }
             seat.coming = -1, seat.rider = p.slot;
-            b.vehicle = &v, b.seat = m.car_seat, b.seated = false, b.vel = {};
+            b.vehicle = &v, b.seat = m.car_seat, b.seated = false, b.vel = {}, b.seat_aim = false;
             b.ghost->dirty |= 4;
             m.car = nullptr, m.car_seat = 0;
             return false;
@@ -1036,7 +1050,7 @@ private:
         if (!air || now >= v.wait_until) v.wait_until = now;
         for (size_t k = 1; k < v.seats.size(); k++) {
             Seat& seat = v.seats[k];
-            if (seat.rider >= 0 || seat.coming >= 0 || !link.Known(seat.sim) || (air && !seat.gun)) continue;
+            if (seat.rider >= 0 || seat.coming >= 0 || !link.Known(seat.sim) || (air && !seat.gun && !seat.open)) continue;
             Player* best = nullptr;
             float nearest = air ? 130.f : 25.f;
             for (Player& o : players_) {
@@ -1067,6 +1081,7 @@ private:
             bool pilot = v.seats[0].rider >= 0 || (Aircraft(v.type) && v.claimed >= 0);  // a gunner waits for his pilot
             if (b.seated && (!pilot || v.health <= 0) && !(Aircraft(v.type) && v.flight)) GetOutBot(p, now);
             else if (b.seated && v.seats[size_t(b.seat)].gun && Aircraft(v.type)) Gunner(p, v, now, dt);
+            else if (b.seated && v.seats[size_t(b.seat)].open && Aircraft(v.type)) Passenger(p, v, now, dt);
             return;
         }
         if (!b.seated) return;    // the client has not put the soldier in the seat yet
@@ -1371,6 +1386,79 @@ private:
         if (seat.part > 0 && size_t(seat.part) < v.parts.size()) v.parts[size_t(seat.part)]->dirty |= 1;
     }
 
+    // An open seat faces its door: where the client sits a soldier in it and which way the seat turns him, measured once,
+    // then carried on the vehicle as it is now. False until then.
+    bool Doorway(const Player& p, Vehicle& v, Seat& seat, Vec3& at, Vec3& out) {
+        uint32_t soldier = SoldierOf(p), list = soldier ? R32(soldier + 8 + 0xAC) : 0, part = list ? R32(list) : 0;
+        // once, when the client has drawn him in the seat a while (it draws a little behind), both as it draws them
+        uint32_t parent = soldier ? R32(soldier + 0x88) : 0, g = parent ? parent + 0x14 : 0;
+        if (!seat.turned && part && g && !(R8(g + 0x90) & 1) && v.obj && R32(v.obj + 0x100) && Now() - p.body->seated_at > 0.5) {
+            uint32_t sm = Matrix(part), vm = Matrix(R32(v.obj + 0x100)), gm = ParentMatrix(g);
+            Vec3 at_soldier{RF(sm + 48), RF(sm + 52), RF(sm + 56)}, at_vehicle{RF(vm + 48), RF(vm + 52), RF(vm + 56)};
+            Vec3 x{RF(vm), RF(vm + 4), RF(vm + 8)}, y{RF(vm + 16), RF(vm + 20), RF(vm + 24)}, z{RF(vm + 32), RF(vm + 36), RF(vm + 40)};
+            Vec3 r[4];  // the frame his aim is taken in: his movement's parent, the seat
+            for (int k = 0; k < 4; k++) r[k] = {RF(gm + 16 * k), RF(gm + 4 + 16 * k), RF(gm + 8 + 16 * k)};
+            bool unit = std::fabs(x.Length() - 1) < 0.05f && std::fabs(z.Length() - 1) < 0.05f;
+            for (int k = 0; k < 3; k++) unit = unit && std::fabs(r[k].Length() - 1) < 0.05f;
+            if (unit && (r[3] - at_vehicle).Length() < 4 && (at_soldier - r[3]).Length() < 2) {
+                Vec3 rel = at_soldier - at_vehicle;
+                seat.placed = seat.turned = true, seat.side = Dot(rel, x), seat.high = Dot(rel, y), seat.fore = Dot(rel, z);
+                for (int k = 0; k < 3; k++) seat.rows[k] = {Dot(r[k], x), Dot(r[k], y), Dot(r[k], z)};
+            }
+        }
+        if (!seat.placed || !seat.turned) return false;
+        Vec3 ahead, left, up;
+        Axes(v, ahead, left, up);
+        at = v.pos + left * seat.side + up * seat.high + ahead * seat.fore;
+        Vec3 facing = left * seat.rows[2].x + ahead * seat.rows[2].z;  // the seat faces its door
+        if (facing.Length() < 0.5f) return false;
+        out = facing * (1 / facing.Length());
+        return true;
+    }
+    // A passenger in a helicopter's open seat shoots his own gun from there, as he would on foot, but only out of his door.
+    void Passenger(Player& p, Vehicle& v, double now, float dt) {
+        Mind& m = p.mind;
+        Body& b = *p.body;
+        const Gun& gun = GunOf(p);
+        Player* enemy = m.target >= 0 && players_[size_t(m.target)].Alive() ? &players_[size_t(m.target)] : nullptr;
+        if (!enemy) m.target = -1;
+        Vec3 seat_at, out;
+        bool door = Doorway(p, v, v.seats[size_t(b.seat)], seat_at, out);
+        bool fighting = enemy && now - m.last_seen < 0.5 && now - m.seen_since > 0.35;
+        b.pose = 0;
+        float yaw = b.yaw, pitch = 0;
+        bool clear = false;  // out of his door, not through the cabin
+        if (fighting) {
+            Vec3 from = door ? seat_at + Vec3{0, 0.6f, 0} : Eye(b);
+            Vec3 d = PreyAt(*enemy) + Vec3{0, enemy->body->vehicle ? 1.f : 1.15f, 0} - from;
+            yaw = std::atan2(-d.x, d.z) + m.error_yaw;
+            pitch = kPitchUp * std::atan2(d.y, std::max(0.1f, d.Flat())) + m.error_pitch;
+            clear = door && Dot(d, out) > 0.35f * d.Length();
+        }
+        float turn = Turn(yaw - b.yaw), most = 6.f * dt;
+        b.yaw = Turn(b.yaw + std::clamp(turn, -most, most));
+        b.pitch += std::clamp(pitch - b.pitch, -3 * dt, 3 * dt);
+        const Seat& seat = v.seats[size_t(b.seat)];
+        b.seat_aim = seat.turned;
+        if (seat.turned) {  // where he looks, in the seat's frame as it is now: the vehicle's, turned as the seat is
+            Vec3 ahead, left, up, d{-std::sin(b.yaw) * std::cos(b.pitch), std::sin(b.pitch / kPitchUp), std::cos(b.yaw) * std::cos(b.pitch)};
+            Axes(v, ahead, left, up);
+            Vec3 g[3];
+            for (int k = 0; k < 3; k++) g[k] = left * seat.rows[k].x + up * seat.rows[k].y + ahead * seat.rows[k].z;
+            float x = Dot(d, g[0]), y = Dot(d, g[1]), z = Dot(d, g[2]);
+            b.seat_yaw = std::atan2(-x, z), b.seat_pitch = kPitchUp * std::atan2(y, std::sqrt(x * x + z * z));
+        }
+        b.reload = now < m.reloaded;
+        if (fighting && clear && seat.turned && now > m.reloaded + 2.2 && now > m.next_shot && std::fabs(turn) < most + 0.05f) {
+            if (m.shots_left <= 0) m.shots_left = gun.burst == 1 ? 1 : gun.burst / 2 + Pick(gun.burst), Aim(p, now);
+            b.shots++, m.clip--, m.shots_left--;
+            m.next_shot = now + 1 / gun.rate;
+            if (m.shots_left <= 0) m.next_shot += gun.burst == 1 ? Random(0, 0.5f) : Random(0.25f, 0.8f);
+            if (m.clip <= 0) m.clip = gun.clip, m.reloaded = now + 0.3;
+        }
+        b.ghost->dirty |= 4 | 8;
+    }
+
     void Gunner(Player& p, Vehicle& v, double now, float dt) {
         Body& b = *p.body;
         Seat& seat = v.seats[size_t(b.seat)];
@@ -1528,7 +1616,7 @@ private:
         Vec3 side{std::cos(v.yaw), 0, -std::sin(v.yaw)}, back{-std::sin(v.yaw), 0, -std::cos(v.yaw)};
         float out = b.seat % 2 ? -3.2f : 3.2f;
         b.pos = guest.Ground(v.pos + side * out + back * (float(b.seat / 2) * 2.5f) + Vec3{0, 2, 0}, 0);
-        b.vehicle = nullptr, b.seat = -1, b.seated = false, b.outside = false;
+        b.vehicle = nullptr, b.seat = -1, b.seated = false, b.outside = false, b.seat_aim = false;
         b.ghost->dirty |= 4;
         p.mind.path.clear(), p.mind.wants_path = true, p.mind.next_car = now + 20;
     }
@@ -1545,7 +1633,7 @@ private:
             if (b.vehicle && !b.seated) {
                 const Ghost* sim = b.vehicle->seats[size_t(b.seat)].sim;
                 uint32_t net = link.Known(sim) ? guest.Net(sim->id) : 0;
-                if (net && (on == net || on == net + 0x14)) b.seated = true, possession_->dirty |= 1u << p.slot;
+                if (net && (on == net || on == net + 0x14)) b.seated = true, b.seated_at = Now(), possession_->dirty |= 1u << p.slot;
             } else if (!b.outside && on == root) {
                 b.outside = true, possession_->dirty |= 1u << p.slot;
             }
@@ -1555,6 +1643,14 @@ private:
     uint32_t PlayerObject(const Player& p) {
         uint32_t net = guest.Net(link.Ref(p.ghost));
         return net ? net - 0x60 : 0;
+    }
+    // a game object's world matrix, brought up to date first (1228FA, esi = the object): rows x, y, z and the position
+    uint32_t ParentMatrix(uint32_t object) {
+        uint32_t esi = guest.ctx->esi;
+        guest.ctx->esi = object;
+        uint32_t m = CallGuest(*guest.ctx, 0x1228FA, {});
+        guest.ctx->esi = esi;
+        return m;
     }
     // the client's matrix of a component: rows x, y, z and the position
     uint32_t Matrix(uint32_t component) {
@@ -2369,7 +2465,7 @@ private:
             w.B(m & 4);
             if (m & 4) WriteMovement(w, *b);
             w.B(m & 8);
-            if (m & 8) w.Snorm(Turn(b->yaw) / 6.2831853f, 32), w.Snorm(b->pitch / 3.1415927f, 32);
+            if (m & 8) w.Snorm(Turn(AimYaw(*b)) / 6.2831853f, 32), w.Snorm(AimPitch(*b) / 3.1415927f, 32);
             w.U(0, 3);
         }, p.kit);
         possession_->dirty |= 1u << p.slot;
@@ -2380,6 +2476,10 @@ private:
         }
     }
 
+    // the aim as the client takes it: in the world, or in an open seat in that seat's frame
+    static bool SeatAim(const Body& b) { return b.seat_aim && b.vehicle && b.seat > 0 && b.vehicle->seats[size_t(b.seat)].open; }
+    static float AimYaw(const Body& b) { return SeatAim(b) ? b.seat_yaw : b.yaw; }
+    static float AimPitch(const Body& b) { return SeatAim(b) ? b.seat_pitch : b.pitch; }
     void WriteMovement(BitWriter& w, const Body& b) {
         w.B(false);  // at the packet's time
         const Ghost* sim = b.vehicle ? b.vehicle->seats[size_t(b.seat)].sim : nullptr;
@@ -2396,7 +2496,7 @@ private:
         w.U(uint32_t(b.pose), 2), w.U(uint32_t(b.state), 3);
         w.B(false);  // ground material
         w.B(false), w.B(false);
-        w.Snorm(Turn(b.yaw) / 6.2831853f, 8), w.Snorm(b.pitch / 3.1415927f, 8);  // see ExactAim
+        w.Snorm(Turn(AimYaw(b)) / 6.2831853f, 8), w.Snorm(AimPitch(b) / 3.1415927f, 8);  // see ExactAim
         w.B(true), w.U(uint32_t(b.shots & 63), 6), w.B(b.reload);
         w.B(false);
         w.Unorm(1, 32);
@@ -2467,7 +2567,7 @@ private:
             const Vehicle& v = *owned;
             if (v.team != team || !Aircraft(v.type) || v.gone || v.health <= 0 || v.seats.empty() || v.flight == 2) continue;
             bool pilot = v.claimed >= 0 || (v.seats[0].rider >= 0 && players_[size_t(v.seats[0].rider)].bot && v.flight == 1);
-            bool free = std::any_of(v.seats.begin(), v.seats.end(), [](const Seat& s) { return s.gun && s.rider < 0 && s.coming < 0; });
+            bool free = std::any_of(v.seats.begin(), v.seats.end(), [](const Seat& s) { return (s.gun || s.open) && s.rider < 0 && s.coming < 0; });
             if (!pilot || !free) continue;
             int best = -1;
             float nearest = 140;
@@ -3029,9 +3129,25 @@ private:
             if (p.bot && p.Alive()) Think(p, now, dt);
         Shells(now, dt);
         Flags(dt);
+        SeatPasses();
         static double next = 0;
         if (now > next) next = now + 5, Report();
     }
+
+    void SeatPasses() {
+        seat_pass_.clear();
+        for (Player& p : players_) {
+            Vehicle* v = p.Alive() ? p.body->vehicle : nullptr;
+            if (!v || !v->obj || !p.body->seated || p.body->seat < 0 || !v->seats[size_t(p.body->seat)].open) continue;
+            uint32_t s = SoldierOf(p);
+            if (!s) continue;
+            seat_pass_.push_back({s + 0xC, v->obj + 4});
+            for (Player& q : players_)
+                if (&q != &p && q.Alive() && q.body->vehicle == v && q.body->seated)
+                    if (uint32_t o = SoldierOf(q)) seat_pass_.push_back({s + 0xC, o + 0xC});
+        }
+    }
+    std::vector<std::pair<uint32_t, uint32_t>> seat_pass_;  // (a seated shooter's soldier+0xC, what his rounds pass through)
 
     void Report() {
         int alive = 0, moving = 0;
@@ -3486,6 +3602,12 @@ X86_FUNC(sub_001D9F10) {
     if (match) match->Bullet(ctx.ecx, R32(ctx.esp + 16));
     __imp__sub_001D9F10(ctx, base);
     if (match) match->Bullet(0, 0);
+}
+X86_EXTERN_FUNC(__imp__sub_001DA408);
+X86_FUNC(sub_001DA408) {  // a bullet's ray filter: ecx = bullet+0x24, [esp+4] = entity; al = entity != bullet+0x34; ret 4
+    uint32_t self = R32(ctx.ecx + 0x10), entity = R32(ctx.esp + 4);
+    __imp__sub_001DA408(ctx, base);
+    if (match && self && (ctx.eax & 0xFF) && match->SeatPass(self, entity)) ctx.eax &= ~0xFFu;
 }
 X86_EXTERN_FUNC(__imp__sub_001212C4);
 X86_FUNC(sub_001212C4) {
