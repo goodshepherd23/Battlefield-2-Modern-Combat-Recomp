@@ -446,6 +446,23 @@ struct Seat {
     Ghost* sim = nullptr;  // what a soldier in it is attached to
     int rider = -1;    // the player's slot
     int coming = -1;   // a bot on his way to ride in it
+    bool gun = false;  // a gunner's seat: a gun of its own turns with it
+    std::vector<uint32_t> walk;  // the components of its part, in the order the client reads their data
+    struct Joint {
+        uint32_t c = 0;
+        int axis = 1;             // turns about its parent's x (elevation), y (traverse) or z (the barrels' spin)
+        float lo = -3.1415927f, hi = 3.1415927f;  // how far it turns, radians
+        float angle = 0, rate = 0;
+    };
+    std::vector<Joint> joints;
+    uint32_t mesh = 0, weapon = 0;  // its part's root; its gun (the first, if it has more)
+    std::vector<uint32_t> guns;     // all its guns
+    bool firing = false;
+    double next_round = 0;          // a gun that counts its rounds: when the next goes
+    float yaw = 0, pitch = 0;    // where its gun points in its part's frame: to the left and up are more than 0
+    int shots = 0, burst = 0;    // rounds fired: the client replays the difference
+    double next_shot = 0, next_look = 0;
+    int target = -1;             // the player its gunner is shooting at
 };
 struct Vehicle {
     std::string record;
@@ -620,7 +637,7 @@ public:
                 last_shell_ = bullet, last_shell_at_ = Now();
                 for (auto& owned : vehicles_)
                     if (owned->obj && e == owned->obj + 4 && owned->health > 0 && owned.get() != shooter->body->vehicle && g->blast == 0)
-                        HurtVehicle(*owned, Armoured(owned->type) ? g->armour : g->light, shooter);
+                        HurtVehicle(*owned, Armoured(owned->type) ? g->armour : Aircraft(owned->type) && g == &Minigun() ? 2 * BulletDamage(owned->type) : g->light, shooter);
                 bullet_ = bullet, bullet_at_ = at;
                 return;
             }
@@ -897,6 +914,7 @@ private:
         Body& b = *p.body;
         if (Vehicle* v = b.vehicle) {
             v->seats[size_t(b.seat)].rider = -1;
+            StillGun(*v, b.seat);
             if (b.seat == 0) v->speed = 0;
             if (!v->parts.empty()) v->parts[0]->dirty |= 1;  // a last sample, still
         }
@@ -943,6 +961,7 @@ private:
         if (!best) return;
         best->claimed = p.slot, m.car = best, m.car_seat = 0, m.car_until = now + 35;
         m.goal = best->pos, m.wants_path = true, m.path.clear();
+        if (Aircraft(best->type)) best->taken_at = now, Recruit(p, *best, now);  // gunners, while the side is still about
     }
 
     // On the way to a vehicle: false while walking there, true when that is off and the bot goes on as before.
@@ -952,15 +971,17 @@ private:
         Vehicle& v = *m.car;
         if (m.car_seat > 0) {  // to ride: while its driver waits
             Seat& seat = v.seats[size_t(m.car_seat)];
-            bool off = v.seats[0].rider < 0 || v.health <= 0 || seat.rider >= 0 || !link.Known(seat.sim) || now > v.wait_until ||
-                       (m.target >= 0 && now - m.last_seen < 0.5);
+            bool near = m.target >= 0 && now - m.last_seen < 0.5 &&  // an enemy: a helicopter's gunner minds only one close by
+                        (!Aircraft(v.type) || (players_[size_t(m.target)].body->pos - b.pos).Flat() < 30);
+            bool pilot = v.seats[0].rider >= 0 || (Aircraft(v.type) && v.claimed >= 0);  // one at the controls, or on his way
+            bool off = !pilot || v.health <= 0 || seat.rider >= 0 || !link.Known(seat.sim) || now > v.wait_until || near;
             if (off) {
                 if (seat.coming == p.slot) seat.coming = -1;
                 m.car = nullptr, m.car_seat = 0, m.next_car = now + 10;
                 ChooseFlag(p, now);
                 return true;
             }
-            if ((v.pos - b.pos).Flat() > 4.5f) {
+            if ((v.pos - b.pos).Flat() > (Aircraft(v.type) ? 7.f : 4.5f)) {
                 if ((m.goal - v.pos).Flat() > 3) m.goal = v.pos, m.path.clear(), m.wants_path = true;
                 return true;
             }
@@ -998,9 +1019,10 @@ private:
         b.vehicle = &v, b.seat = 0, b.seated = false, b.vel = {}, b.pos = v.pos;
         v.taken_at = now, v.taken_from = v.pos;
         b.ghost->dirty |= 4;
-        if (air) {  // a pilot flies alone, and needs no way over the ground
+        if (air) {  // a pilot needs no way over the ground; he waits for gunners while the blades spin up
             v.flight = 1, v.vel = {}, v.prey = -1, v.run_until = 0;
             m.wants_path = false, m.path.clear();
+            Recruit(p, v, now);
             return false;
         }
         m.car_stuck = 0, m.car_best = (flags_[size_t(m.flag)].pos - v.pos).Flat();
@@ -1010,12 +1032,13 @@ private:
     }
 
     void Recruit(Player& driver, Vehicle& v, double now) {
-        v.wait_until = now;
+        bool air = Aircraft(v.type);  // a helicopter takes gunners, who wait longer and come farther
+        if (!air || now >= v.wait_until) v.wait_until = now;
         for (size_t k = 1; k < v.seats.size(); k++) {
             Seat& seat = v.seats[k];
-            if (seat.rider >= 0 || seat.coming >= 0 || !link.Known(seat.sim)) continue;
+            if (seat.rider >= 0 || seat.coming >= 0 || !link.Known(seat.sim) || (air && !seat.gun)) continue;
             Player* best = nullptr;
-            float nearest = 25;
+            float nearest = air ? 130.f : 25.f;
             for (Player& o : players_) {
                 if (!o.bot || !o.Alive() || o.team != driver.team || o.body->vehicle || !o.body->outside || o.mind.car) continue;
                 if (o.mind.target >= 0 && now - o.mind.last_seen < 2) continue;
@@ -1026,7 +1049,7 @@ private:
             Mind& m = best->mind;
             seat.coming = best->slot, m.car = &v, m.car_seat = int(k);
             m.goal = v.pos, m.path.clear(), m.wants_path = true;
-            v.wait_until = now + 9;
+            v.wait_until = air ? std::min(now + 25, v.taken_at + 28) : now + 9;
         }
     }
 
@@ -1039,9 +1062,11 @@ private:
             Fly(p, now, dt);
             return;
         }
-        if (b.seat != 0) {  // riding: out when the driver is
+        if (b.seat != 0) {  // riding: out when the driver is, though not from a helicopter in the air
             b.pos = v.pos;
-            if (b.seated && (v.seats[0].rider < 0 || v.health <= 0)) GetOutBot(p, now);
+            bool pilot = v.seats[0].rider >= 0 || (Aircraft(v.type) && v.claimed >= 0);  // a gunner waits for his pilot
+            if (b.seated && (!pilot || v.health <= 0) && !(Aircraft(v.type) && v.flight)) GetOutBot(p, now);
+            else if (b.seated && v.seats[size_t(b.seat)].gun && Aircraft(v.type)) Gunner(p, v, now, dt);
             return;
         }
         if (!b.seated) return;    // the client has not put the soldier in the seat yet
@@ -1143,7 +1168,8 @@ private:
     // ---- helicopters
     bool Flyable(const Vehicle& v) const {
         return v.obj && v.health > 0 && !v.gone && Aircraft(v.type) && v.flight == 0 && !v.seats.empty() && !v.seats[0].open &&
-               Empty(v) && link.Known(v.seats[0].sim);
+               v.seats[0].rider < 0 && link.Known(v.seats[0].sim) &&
+               std::none_of(v.seats.begin(), v.seats.end(), [this](const Seat& s) { return s.rider >= 0 && !players_[size_t(s.rider)].bot; });  // bot gunners may wait in it
     }
     // the top of whatever is under a point: the ground, a roof, the water; false off the edge of the map
     bool Floor(float x, float z, float& y) {
@@ -1171,7 +1197,13 @@ private:
         Spin(v, dt);
         if (v.flight == 1) {
             if (float y; Floor(v.pos.x, v.pos.z, y)) v.ground = y;
-            if (v.rotor >= 1) v.flight = 2, v.vel = {0, 3, 0};
+            if (now < v.taken_at + 20 && now > m.next_car) Recruit(p, v, now), m.next_car = now + 1;  // gunners, while it spins up
+            bool waiting = false;  // gunners on their way, or getting in
+            for (const Seat& seat : v.seats)
+                if ((seat.coming >= 0 && now < v.wait_until) ||
+                    (seat.rider >= 0 && seat.rider != p.slot && !players_[size_t(seat.rider)].body->seated && now < v.wait_until))
+                    waiting = true;
+            if (v.rotor >= 1 && !waiting) v.flight = 2, v.vel = {0, 3, 0};
             if (!v.parts.empty()) v.parts[0]->dirty |= 1;
             b.pos = v.pos, b.vel = {};
             b.ghost->dirty |= 4;
@@ -1268,6 +1300,143 @@ private:
         b.ghost->dirty |= 4;
     }
     static constexpr float kNoseDown = 1, kBankLeft = -1;  // the signs of pitch and roll that tilt it so
+    // ---- a bot at a helicopter's gun
+
+    // The vehicle's own axes in the world, as EulerQ sends its attitude: heading, then roll, then pitch.
+    static void Axes(const Vehicle& v, Vec3& ahead, Vec3& left, Vec3& up) {
+        float ca = std::cos(v.yaw), sa = std::sin(v.yaw), cb = std::cos(v.roll), sb = std::sin(v.roll);
+        float cc = std::cos(Turn(v.pitch)), sc = std::sin(Turn(v.pitch));
+        auto turn = [&](Vec3 e) { return Vec3{ca * e.x + sa * e.z, e.y, -sa * e.x + ca * e.z}; };
+        ahead = turn({sb * sc, -cb * sc, cc}), left = turn({cb, sb, 0}), up = turn({-sb * cc, cb * cc, sc});
+    }
+    static float Dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+    // A component's frame as the client last drew it (its cached world matrix, rows: x, y, z, place), if it looks sane.
+    bool Frame(uint32_t c, const Vehicle& v, Vec3 (&m)[4]) const {
+        for (int r = 0; r < 4; r++) m[r] = {RF(c + 4 + 16 * r), RF(c + 8 + 16 * r), RF(c + 12 + 16 * r)};
+        for (int r = 0; r < 3; r++)
+            if (!(std::fabs(m[r].Length() - 1) < 0.05f)) return false;
+        return (m[3] - v.pos).Length() < 25;
+    }
+
+    // Which joints aim a gunner's gun: those with limits (a free one swings a mount), or else the first about that axis.
+    // A part may hold more than one gun, each on its own joints.
+    static bool Aims(const Seat& seat, const Seat::Joint& j) {
+        if (j.axis > 1) return false;
+        bool limited = false;
+        int first = -1;
+        for (size_t k = 0; k < seat.joints.size(); k++) {
+            const Seat::Joint& o = seat.joints[k];
+            if (o.axis != j.axis) continue;
+            if (o.hi - o.lo < 6) limited = true;
+            if (first < 0) first = int(k);
+        }
+        return limited ? j.hi - j.lo < 6 : first == int(&j - seat.joints.data());
+    }
+    // The angle a joint wants to point at a place: by how far that is off in the joint's frame as drawn, from the angle
+    // drawn; from the vehicle's axes if the client has not drawn it.
+    float Want(const Seat::Joint& j, const Vehicle& v, const Vec3& from, const Vec3& to) const {
+        Vec3 m[4];
+        if (j.c && R32(j.c + 0xF4) && Frame(j.c, v, m)) {
+            // The client draws the helicopter a little behind where it is now, and the angle sent now is drawn later,
+            // with it where it is now: so from where it will be, and less its turn meanwhile.
+            Vec3 root[4], shift;
+            float turn = 0;
+            if (Frame(R32(v.obj + 0x100), v, root)) shift = v.pos - root[3], turn = Turn(v.yaw - std::atan2(root[2].x, root[2].z));
+            Vec3 d = to - (m[3] + shift);
+            float x = Dot(d, m[0]), y = Dot(d, m[1]), z = Dot(d, m[2]);
+            return Turn(RF(R32(j.c + 0xF4) + 0xC) + (j.axis == 1 ? std::atan2(x, z) - turn : std::atan2(-y, std::sqrt(x * x + z * z))));
+        }
+        Vec3 ahead, left, up;
+        Axes(v, ahead, left, up);
+        Vec3 d = to - from;
+        float x = Dot(d, left), y = Dot(d, up), z = Dot(d, ahead);
+        return j.axis == 1 ? std::atan2(x, z) : std::atan2(-y, std::sqrt(x * x + z * z));
+    }
+    bool InArc(const Seat& seat, const Vehicle& v, const Vec3& from, const Vec3& to) const {
+        for (const Seat::Joint& j : seat.joints) {
+            if (!Aims(seat, j)) continue;
+            float want = Want(j, v, from, to);
+            if (want < j.lo - 0.08f || want > j.hi + 0.08f) return false;
+        }
+        return true;
+    }
+
+    // A gunner gone from his gun: it stops where it is, still, and silent, and the client is told once more.
+    static void StillGun(Vehicle& v, int seat_index) {
+        if (seat_index <= 0 || size_t(seat_index) >= v.seats.size()) return;
+        Seat& seat = v.seats[size_t(seat_index)];
+        if (!seat.gun) return;
+        seat.firing = false, seat.target = -1;
+        for (Seat::Joint& j : seat.joints) j.rate = 0;
+        if (seat.part > 0 && size_t(seat.part) < v.parts.size()) v.parts[size_t(seat.part)]->dirty |= 1;
+    }
+
+    void Gunner(Player& p, Vehicle& v, double now, float dt) {
+        Body& b = *p.body;
+        Seat& seat = v.seats[size_t(b.seat)];
+        Vec3 frame[4];
+        bool drawn = seat.weapon && Frame(seat.weapon, v, frame);
+        Vec3 muzzle = drawn ? frame[3] : v.pos;
+        if (now > seat.next_look) {  // the nearest of the other side it can see
+            seat.next_look = now + 0.4;
+            int found = -1;
+            float best = 1e9f;
+            for (const Player& o : players_) {
+                if (o.team == p.team || !o.Alive()) continue;
+                Vec3 at = PreyAt(o) + Vec3{0, o.body->vehicle ? 1.f : 1.2f, 0};
+                float far = (at - muzzle).Length();
+                if (far > 220 || far < 3 || !InArc(seat, v, muzzle, at)) continue;
+                Vec3 d = (at - muzzle) * (1 / far);
+                if (guest.Ray(muzzle + d * 2, at - d * 1.5f, 1 | 2).hit) continue;
+                float score = far * (&o - players_.data() == seat.target ? 0.7f : 1.f);
+                if (score < best) best = score, found = int(&o - players_.data());
+            }
+            seat.target = found;
+        }
+        Player* prey = seat.target >= 0 && players_[size_t(seat.target)].Alive() ? &players_[size_t(seat.target)] : nullptr;
+        Vec3 ahead, left, up;
+        Axes(v, ahead, left, up);
+        Vec3 aim = muzzle + ahead * 50 - up * 8;  // nobody: ahead and a little down
+        if (prey) {
+            Vec3 at = PreyAt(*prey) + Vec3{0, prey->body->vehicle ? 1.f : 1.2f, 0};
+            Vec3 vel = prey->body->vehicle ? (Aircraft(prey->body->vehicle->type) ? prey->body->vehicle->vel
+                                                                                 : Vec3{std::sin(prey->body->vehicle->yaw), 0, std::cos(prey->body->vehicle->yaw)} * prey->body->vehicle->speed)
+                                           : prey->body->vel;
+            aim = at + vel * ((at - muzzle).Length() / 900);  // the rounds keep nothing of the helicopter's speed
+        }
+        // Each aiming joint turns toward the aim, as fast as a gunner turns it; one about z spins the barrels.
+        float off = 0;
+        for (Seat::Joint& j : seat.joints) {
+            if (j.axis == 2) {
+                j.rate = seat.firing ? 40.f : 0.f;
+                j.angle = Turn(j.angle + j.rate * dt);
+                continue;
+            }
+            if (!Aims(seat, j)) continue;
+            float want = std::clamp(Want(j, v, muzzle, aim), j.lo, j.hi);
+            float step = std::clamp(Turn(want - j.angle), -2.5f * dt, 2.5f * dt);
+            j.angle = Turn(j.angle + step);
+            j.rate = dt > 0 ? step / dt : 0;
+            off = std::max(off, std::fabs(Turn(want - j.angle)));
+        }
+        if (prey && drawn) {  // on target as drawn: the gun's ahead along the aim
+            Vec3 d = aim - muzzle;
+            float far = d.Length(), along = Dot(d, frame[2]) / std::max(far, 0.1f);
+            bool on = along > std::cos(0.05f + 3.f / std::max(far, 1.f)) && off < 0.12f;
+            if (on && !seat.firing && now > seat.next_shot) seat.firing = true, seat.next_shot = now + Random(1.2f, 2.f);  // a burst
+            else if (seat.firing && (!on || now > seat.next_shot)) seat.firing = false, seat.next_shot = now + Random(0.6f, 1.1f);
+        } else {
+            seat.firing = false;
+        }
+        if (seat.firing && seat.weapon && !Held(seat.weapon) && now > seat.next_round) {  // a gun that counts its rounds
+            uint32_t logic = FireLogic(seat.weapon);
+            float rpm = logic ? std::max(RF(logic + 0x78), RF(logic + 0x94)) : 0;
+            seat.shots++, seat.next_round = now + 60.0 / (rpm > 60 && rpm < 3000 ? rpm : 600);
+        }
+        if (seat.part > 0 && size_t(seat.part) < v.parts.size()) v.parts[size_t(seat.part)]->dirty |= 1;
+        b.pos = v.pos;
+    }
+
     void Spin(Vehicle& v, float dt) {  // the blades turn on
         v.blades = Turn(v.blades + v.rotor * 450 * kRpm * dt);
     }
@@ -1353,6 +1522,7 @@ private:
         Body& b = *p.body;
         Vehicle& v = *b.vehicle;
         v.seats[size_t(b.seat)].rider = -1;
+        StillGun(v, b.seat);
         if (b.seat == 0 && !Aircraft(v.type)) v.speed = 0, v.vel = {};
         if (!v.parts.empty()) v.parts[0]->dirty |= 1;  // a last sample, still
         Vec3 side{std::cos(v.yaw), 0, -std::sin(v.yaw)}, back{-std::sin(v.yaw), 0, -std::cos(v.yaw)};
@@ -1490,6 +1660,7 @@ private:
             b.ghost->dirty |= 4;
             ride_ = kGetIn, release_ = true;
             b.kept = Magazines(LocalSoldier());
+            if (Aircraft(best->type) && i == 0) best->taken_at = Now(), Recruit(me, *best, Now());  // bots man his guns
             return;
         }
     }
@@ -1659,9 +1830,17 @@ private:
         }
     }
     static bool Armoured(int type) { return type == 3 || type == 4 || type == 6; }
-    const VehicleGun* GunInHand(const Player& p) const {  // a driver's, if he drives something armed
+    static const VehicleGun& Minigun() {  // a helicopter gunner's: armour shrugs it off
+        static const VehicleGun kGun{220, 0.07f, 12, 16, 0.15f, 4, 0};
+        return kGun;
+    }
+    const VehicleGun* GunInHand(const Player& p) const {  // a driver's, if he drives something armed, or a gunner's
+        static const VehicleGun& kMinigun = Minigun();
         const Body* b = p.body.get();
-        return b && b->vehicle && b->seat == 0 ? DriverGun(b->vehicle->type) : nullptr;
+        if (!b || !b->vehicle || b->seat < 0) return nullptr;
+        if (b->seat == 0) return DriverGun(b->vehicle->type);
+        const Seat& seat = b->vehicle->seats[size_t(b->seat)];
+        return Aircraft(b->vehicle->type) && seat.gun ? &kMinigun : nullptr;
     }
     static float BulletDamage(int type) {
         switch (type) {
@@ -1855,10 +2034,13 @@ private:
                 bool root = k == 0;
                 v->parts.push_back(Make(kComponent, root ? 1 : 0, [this, v, index](BitWriter& w) {
                     w.U(index, 8), w.U(link.Ref(v->ghost), 10);
-                }, [this, v](BitWriter& w, uint32_t m) {
+                }, [this, v, k](BitWriter& w, uint32_t m) {
                     w.B(false);  // at the packet's time
                     w.B(m & 1);
-                    if (m & 1) WritePose(w, *v);
+                    if (m & 1) {
+                        if (k == 0) WritePose(w, *v);
+                        else WritePart(w, *v, int(k));
+                    }
                     w.B(false), w.B(false), w.B(false);
                 }));
             }
@@ -1894,6 +2076,46 @@ private:
                 };
                 walk(u);
                 if (found >= 0) seat.part = int(k), seat.index = uint8_t(found);
+            }
+            if (seat.part > 0 && !seat.open) {  // a gunner's part: what it holds, a gun among it
+                bool known = true;
+                std::function<void(uint32_t)> list = [&](uint32_t c) {
+                    seat.walk.push_back(c);
+                    switch (R32(c)) {
+                    case 0x42C4A0: {
+                        GhostType type{};
+                        int templ = -1;
+                        uint32_t effects = R32(c + 0xE4), desc = effects ? R32(effects + 8) : 0;
+                        if (desc && !Projectile(desc, type, templ)) {  // bullets
+                            if (!seat.weapon) seat.weapon = c;
+                            seat.guns.push_back(c);
+                        }
+                        break;
+                    }
+                    case 0x42C0F8: {  // a joint: its description says about which axis, and how far
+                        Seat::Joint j;
+                        j.c = c;
+                        uint32_t holder = R32(c + 0xDC), desc = holder ? guest.Method(holder, 0x1C) : 0;
+                        if (desc) {
+                            j.axis = std::abs(int(R32(desc + 0x28)));
+                            if (R8(desc + 0x2C))
+                                j.lo = std::clamp(RF(desc + 0x30), -180.f, 0.f) * 3.1415927f / 180, j.hi = std::clamp(RF(desc + 0x34), 0.f, 180.f) * 3.1415927f / 180;
+                        }
+                        seat.joints.push_back(j);
+                        break;
+                    }
+                    case 0x42B628: case 0x42B1A8: case 0x42B9B8: case 0x42C310: case 0x42BB00: break;  // they send nothing
+                    default: known = false;
+                    }
+                    for (uint32_t j = 0; j < R8(c + 0x74); j++) {
+                        uint32_t ch = R32(R32(c + 0x70) + 4 * j);
+                        if (R8(ch + 0x75) != 0xFF && R32(R32(ch + 0x70) + 4 * R8(ch + 0x75))) continue;
+                        list(ch);
+                    }
+                };
+                seat.mesh = units[size_t(seat.part)];
+                list(seat.mesh);
+                seat.gun = known && seat.weapon;
             }
         }
     }
@@ -1998,6 +2220,34 @@ private:
     }
 
     // the root's motion data: every component in its walk writes its own part, in tree order
+    // How a gun fires on the client (its fire logic, 0 if not known yet): held (3, 4) fires on its own clock while the
+    // trigger is down, the others fire the rounds counted.
+    static uint32_t FireLogic(uint32_t gun) {
+        uint32_t remote = gun ? R32(gun + 0xEC) : 0, state = remote ? R32(remote + 8) : 0;
+        return state ? R32(state + 4) : 0;
+    }
+    static bool Held(uint32_t gun) {
+        uint32_t logic = FireLogic(gun);
+        return !logic || R32(logic + 0x74) == 3 || R32(logic + 0x74) == 4;
+    }
+    // A gunner's part: its joints' angles and how fast they turn, and its gun's rounds. Nothing else in it sends data.
+    void WritePart(BitWriter& w, const Vehicle& v, int part) {
+        const Seat* seat = nullptr;
+        for (const Seat& s : v.seats)
+            if (s.part == part && s.gun) seat = &s;
+        if (!seat) return;  // only a bot gunner's part is ever marked
+        for (uint32_t c : seat->walk) {
+            if (R32(c) == 0x42C0F8) {
+                for (const Seat::Joint& j : seat->joints)
+                    if (j.c == c) w.B(true), w.Snorm(Turn(j.angle) / 3.1415927f, 16), w.Snorm(std::clamp(j.rate / 75000, -1.f, 1.f), 25);
+            } else if (R32(c) == 0x42C4A0) {
+                bool gun = std::find(seat->guns.begin(), seat->guns.end(), c) != seat->guns.end();
+                if (gun && Held(c)) w.B(false), w.U(seat->firing ? 2 : 0, 2), w.B(false), w.B(false);  // held: fires on its own clock
+                else if (gun && seat->shots) w.B(true), w.U(uint32_t(seat->shots) & 63, 6), w.B(false), w.B(false);  // counted rounds
+                else w.B(false), w.U(0, 2), w.B(false), w.B(false);
+            }
+        }
+    }
     void WritePose(BitWriter& w, const Vehicle& v) {
         const VehicleTree& t = trees_[v.templ];
         auto wheel = [&w] { w.B(false), w.B(true), w.U(0, 2), w.B(false); };  // no steering, off the ground, still
@@ -2210,6 +2460,24 @@ private:
         return false;
     }
 
+    // The flag of a side nearest a helicopter whose pilot is on his way or spinning up, with a gun no one mans, if one is
+    // near enough to walk to it from there.
+    int GunnerWanted(int team, const std::vector<int>& mine) const {
+        for (const auto& owned : vehicles_) {
+            const Vehicle& v = *owned;
+            if (v.team != team || !Aircraft(v.type) || v.gone || v.health <= 0 || v.seats.empty() || v.flight == 2) continue;
+            bool pilot = v.claimed >= 0 || (v.seats[0].rider >= 0 && players_[size_t(v.seats[0].rider)].bot && v.flight == 1);
+            bool free = std::any_of(v.seats.begin(), v.seats.end(), [](const Seat& s) { return s.gun && s.rider < 0 && s.coming < 0; });
+            if (!pilot || !free) continue;
+            int best = -1;
+            float nearest = 140;
+            for (int i : mine)
+                if (float d = (flags_[size_t(i)].pos - v.pos).Flat(); d < nearest) nearest = d, best = i;
+            if (best >= 0) return best;
+        }
+        return -1;
+    }
+
     void Respawns(double now) {
         for (auto it = corpses_.begin(); it != corpses_.end();) {
             if (now < it->gone) {
@@ -2237,6 +2505,8 @@ private:
                 std::erase_if(mine, [this](int i) { return flags_[size_t(i)].base; });
             int flag = p.spawn_flag >= 0 && flags_[size_t(p.spawn_flag)].owner == p.team ? p.spawn_flag
                                                                                          : mine[size_t(Pick(int(mine.size())))];
+            if (p.bot)
+                if (int near = GunnerWanted(p.team, mine); near >= 0) flag = near;  // a helicopter of its side waits for a gunner
             if (p.bot) ChooseKit(p);
             Vec3 at;
             SpawnPlace(flag, at);
