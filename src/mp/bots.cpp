@@ -644,7 +644,7 @@ public:
                 last_shell_ = bullet, last_shell_at_ = Now();
                 for (auto& owned : vehicles_)
                     if (owned->obj && e == owned->obj + 4 && owned->health > 0 && owned.get() != shooter->body->vehicle && g->blast == 0)
-                        HurtVehicle(*owned, Armoured(owned->type) ? g->armour : Aircraft(owned->type) && g == &Minigun() ? 2 * BulletDamage(owned->type) : g->light, shooter);
+                        HurtVehicle(*owned, Armoured(owned->type) ? g->armour : Aircraft(owned->type) && (g == &Minigun() || g == &HeavyMG()) ? 2 * BulletDamage(owned->type) : g->light, shooter);
                 bullet_ = bullet, bullet_at_ = at;
                 return;
             }
@@ -952,7 +952,10 @@ private:
         }
     }
     bool Drivable(const Vehicle& v) const {
-        return v.obj && v.health > 0 && TopSpeed(v.type) > 0 && !v.seats.empty() && !v.seats[0].open && link.Known(v.seats[0].sim);
+        return v.obj && v.health > 0 && TopSpeed(v.type) > 0 && !v.seats.empty() && !v.seats[0].open && link.Known(v.seats[0].sim) &&
+               std::none_of(v.seats.begin(), v.seats.end(), [this](const Seat& s) {  // the player at its gun has all of it
+                   return s.rider >= 0 && !s.open && !players_[size_t(s.rider)].bot;
+               });
     }
 
     // A bot with far to go takes an empty vehicle of its side close by.
@@ -975,7 +978,12 @@ private:
         if (!best) return;
         best->claimed = p.slot, m.car = best, m.car_seat = 0, m.car_until = now + 35;
         m.goal = best->pos, m.wants_path = true, m.path.clear();
-        if (Aircraft(best->type)) best->taken_at = now, Recruit(p, *best, now);  // gunners, while the side is still about
+        best->taken_at = now, Recruit(p, *best, now);  // a crew, while the side is still about
+    }
+
+    // Someone of a side at the controls, or a bot on its way to them.
+    bool Piloted(const Vehicle& v, int team) const {
+        return v.claimed >= 0 || (v.seats[0].rider >= 0 && players_[size_t(v.seats[0].rider)].team == team);
     }
 
     // On the way to a vehicle: false while walking there, true when that is off and the bot goes on as before.
@@ -987,7 +995,7 @@ private:
             Seat& seat = v.seats[size_t(m.car_seat)];
             bool near = m.target >= 0 && now - m.last_seen < 0.5 &&  // an enemy: a helicopter's gunner minds only one close by
                         (!Aircraft(v.type) || (players_[size_t(m.target)].body->pos - b.pos).Flat() < 30);
-            bool pilot = v.seats[0].rider >= 0 || (Aircraft(v.type) && v.claimed >= 0);  // one at the controls, or on his way
+            bool pilot = Piloted(v, p.team);  // one at the controls, or on his way
             bool off = !pilot || v.health <= 0 || seat.rider >= 0 || !link.Known(seat.sim) || now > v.wait_until || near;
             if (off) {
                 if (seat.coming == p.slot) seat.coming = -1;
@@ -1019,12 +1027,14 @@ private:
             return true;
         }
         if ((v.pos - b.pos).Flat() > (air ? 7.f : 4.5f)) {  // walking there along the path
+            if (!air && GunFree(v) && now > m.next_car) Recruit(p, v, now), m.next_car = now + 1;
             if ((m.goal - v.pos).Flat() > 3) m.goal = v.pos, m.path.clear(), m.wants_path = true;
             return true;
         }
         v.claimed = -1, m.car = nullptr;
         ChooseFlag(p, now);
-        if (!air && (m.flag < 0 || (flags_[size_t(m.flag)].pos - b.pos).Flat() < 100)) {  // no need now
+        bool crew = std::any_of(v.seats.begin() + 1, v.seats.end(), [](const Seat& s) { return s.rider >= 0 || s.coming >= 0; });
+        if (!air && (m.flag < 0 || (!crew && (flags_[size_t(m.flag)].pos - b.pos).Flat() < 100))) {  // no need now
             m.next_car = now + 20;
             return true;
         }
@@ -1040,6 +1050,7 @@ private:
             return false;
         }
         m.car_stuck = 0, m.car_best = (flags_[size_t(m.flag)].pos - v.pos).Flat();
+        v.wait_until = std::min(v.wait_until, now + 12);
         Recruit(p, v, now);
         m.goal = flags_[size_t(m.flag)].pos, m.path.clear(), m.wants_path = true;  // a path wide enough for it
         return false;
@@ -1047,12 +1058,16 @@ private:
 
     void Recruit(Player& driver, Vehicle& v, double now) {
         bool air = Aircraft(v.type);  // a helicopter takes gunners, who wait longer and come farther
-        if (!air || now >= v.wait_until) v.wait_until = now;
-        for (size_t k = 1; k < v.seats.size(); k++) {
+        if (now >= v.wait_until) v.wait_until = now;
+        std::vector<size_t> order;  // the guns first, then the seats a soldier shoots from, then the rest
+        for (int want = 0; want < 3; want++)
+            for (size_t k = 1; k < v.seats.size(); k++)
+                if ((v.seats[k].gun ? 0 : v.seats[k].open ? 1 : 2) == want) order.push_back(k);
+        for (size_t k : order) {
             Seat& seat = v.seats[k];
             if (seat.rider >= 0 || seat.coming >= 0 || !link.Known(seat.sim) || (air && !seat.gun && !seat.open)) continue;
             Player* best = nullptr;
-            float nearest = air ? 130.f : 25.f;
+            float nearest = air ? 130.f : v.seats[0].rider >= 0 ? 25.f : 50.f;  // only from close by once the driver sits waiting
             for (Player& o : players_) {
                 if (!o.bot || !o.Alive() || o.team != driver.team || o.body->vehicle || !o.body->outside || o.mind.car) continue;
                 if (o.mind.target >= 0 && now - o.mind.last_seen < 2) continue;
@@ -1063,7 +1078,7 @@ private:
             Mind& m = best->mind;
             seat.coming = best->slot, m.car = &v, m.car_seat = int(k);
             m.goal = v.pos, m.path.clear(), m.wants_path = true;
-            v.wait_until = air ? std::min(now + 25, v.taken_at + 28) : now + 9;
+            v.wait_until = air ? std::min(now + 25, v.taken_at + 28) : now + (v.seats[0].rider >= 0 ? 12 : 35);
         }
     }
 
@@ -1078,10 +1093,10 @@ private:
         }
         if (b.seat != 0) {  // riding: out when the driver is, though not from a helicopter in the air
             b.pos = v.pos;
-            bool pilot = v.seats[0].rider >= 0 || (Aircraft(v.type) && v.claimed >= 0);  // a gunner waits for his pilot
+            bool pilot = Piloted(v, p.team);  // the crew waits for a driver on his way
             if (b.seated && (!pilot || v.health <= 0) && !(Aircraft(v.type) && v.flight)) GetOutBot(p, now);
-            else if (b.seated && v.seats[size_t(b.seat)].gun && Aircraft(v.type)) Gunner(p, v, now, dt);
-            else if (b.seated && v.seats[size_t(b.seat)].open && Aircraft(v.type)) Passenger(p, v, now, dt);
+            else if (b.seated && v.seats[size_t(b.seat)].gun) Gunner(p, v, now, dt);
+            else if (b.seated && v.seats[size_t(b.seat)].open) Passenger(p, v, now, dt);
             return;
         }
         if (!b.seated) return;    // the client has not put the soldier in the seat yet
@@ -1100,7 +1115,7 @@ private:
             m.car_stuck++, m.path.clear(), m.wants_path = true, m.goal = flags_[size_t(m.flag)].pos;
         }
         if (there || v.health <= 0 || m.car_stuck > 3) {
-            if (!there && now - v.taken_at < 30 && (v.pos - v.taken_from).Flat() < 20) v.shunned_until = now + 120;
+            if (!there && now - v.taken_at < 50 && (v.pos - v.taken_from).Flat() < 20) v.shunned_until = now + 120;
             GetOutBot(p, now);
             return;
         }
@@ -1132,6 +1147,10 @@ private:
         }
         if (now < m.avoid_until && want > 0) steer = m.avoid, want = std::min(want, 4.f);  // a wall to one side ahead
         if (now < v.reverse_until) want = -4, steer = m.reverse_turn;
+        if (GunFree(v) && now < v.taken_at + kCrewWait && (v.pos - v.taken_from).Flat() < 5 && !(m.target >= 0 && now - m.last_seen < 2)) {
+            waiting = true;  // a little while for someone to man the gun
+            if (now > m.next_car) Recruit(p, v, now), m.next_car = now + 1;
+        }
         if (waiting) want = 0, steer = 0;
         v.speed += std::clamp(want - v.speed, -9 * dt, 4 * dt);
         float rate = 0.25f + std::min(std::fabs(v.speed), 6.f) * 0.12f;  // a tracked vehicle turns on the spot
@@ -1351,7 +1370,9 @@ private:
     // drawn; from the vehicle's axes if the client has not drawn it.
     float Want(const Seat::Joint& j, const Vehicle& v, const Vec3& from, const Vec3& to) const {
         Vec3 m[4];
-        if (j.c && R32(j.c + 0xF4) && Frame(j.c, v, m)) {
+        // until its first sample is drawn, a joint's angle is whatever was in that memory before
+        float drawn = j.c && R32(j.c + 0xF4) ? RF(R32(j.c + 0xF4) + 0xC) : 1e9f;
+        if (std::fabs(drawn) < 7 && Frame(j.c, v, m)) {
             // The client draws the helicopter a little behind where it is now, and the angle sent now is drawn later,
             // with it where it is now: so from where it will be, and less its turn meanwhile.
             Vec3 root[4], shift;
@@ -1359,7 +1380,7 @@ private:
             if (Frame(R32(v.obj + 0x100), v, root)) shift = v.pos - root[3], turn = Turn(v.yaw - std::atan2(root[2].x, root[2].z));
             Vec3 d = to - (m[3] + shift);
             float x = Dot(d, m[0]), y = Dot(d, m[1]), z = Dot(d, m[2]);
-            return Turn(RF(R32(j.c + 0xF4) + 0xC) + (j.axis == 1 ? std::atan2(x, z) - turn : std::atan2(-y, std::sqrt(x * x + z * z))));
+            return Turn(drawn + (j.axis == 1 ? std::atan2(x, z) - turn : std::atan2(-y, std::sqrt(x * x + z * z))));
         }
         Vec3 ahead, left, up;
         Axes(v, ahead, left, up);
@@ -1415,7 +1436,8 @@ private:
         out = facing * (1 / facing.Length());
         return true;
     }
-    // A passenger in a helicopter's open seat shoots his own gun from there, as he would on foot, but only out of his door.
+    // A passenger in an open seat shoots his own gun from there, as he would on foot: in a helicopter only out of his door,
+    // on the ground (the back of a jeep, a pickup's bed) all round.
     void Passenger(Player& p, Vehicle& v, double now, float dt) {
         Mind& m = p.mind;
         Body& b = *p.body;
@@ -1433,7 +1455,7 @@ private:
             Vec3 d = PreyAt(*enemy) + Vec3{0, enemy->body->vehicle ? 1.f : 1.15f, 0} - from;
             yaw = std::atan2(-d.x, d.z) + m.error_yaw;
             pitch = kPitchUp * std::atan2(d.y, std::max(0.1f, d.Flat())) + m.error_pitch;
-            clear = door && Dot(d, out) > 0.35f * d.Length();
+            clear = door && (!Aircraft(v.type) || Dot(d, out) > 0.35f * d.Length());
         }
         float turn = Turn(yaw - b.yaw), most = 6.f * dt;
         b.yaw = Turn(b.yaw + std::clamp(turn, -most, most));
@@ -1475,8 +1497,11 @@ private:
                 float far = (at - muzzle).Length();
                 if (far > 220 || far < 3 || !InArc(seat, v, muzzle, at)) continue;
                 Vec3 d = (at - muzzle) * (1 / far);
-                if (guest.Ray(muzzle + d * 2, at - d * 1.5f, 1 | 2).hit) continue;
+                if (guest.Ray(muzzle + d * 2, at, 1 | 2).hit) continue;
+                Guest::Hit h = guest.Ray(muzzle + d * 2, at, Guest::kAll & ~Guest::kSoldiers);  // another vehicle in the way
+                if (h.hit && h.entity != v.obj + 4 && !(o.body->vehicle && h.entity == o.body->vehicle->obj + 4)) continue;
                 float score = far * (&o - players_.data() == seat.target ? 0.7f : 1.f);
+                if (o.body->vehicle && Armoured(o.body->vehicle->type)) score *= 4;  // his rounds do little to armour
                 if (score < best) best = score, found = int(&o - players_.data());
             }
             seat.target = found;
@@ -1749,8 +1774,8 @@ private:
         for (size_t i = 0; i < best->seats.size(); i++) {
             Seat& seat = best->seats[i];
             if (seat.rider >= 0 || !link.Known(seat.sim)) continue;
-            // a seat at the controls of a helicopter a bot flies would hand the player the whole aircraft
-            if (Aircraft(best->type) && i > 0 && !seat.open && best->seats[0].rider >= 0) continue;
+            // a gun seat of a vehicle a bot drives would hand the player the whole vehicle
+            if (i > 0 && !seat.open && best->seats[0].rider >= 0) continue;
             seat.rider = me.slot;
             b.vehicle = best, b.seat = int(i), b.seated = false;
             b.ghost->dirty |= 4;
@@ -1930,13 +1955,17 @@ private:
         static const VehicleGun kGun{220, 0.07f, 12, 16, 0.15f, 4, 0};
         return kGun;
     }
+    static const VehicleGun& HeavyMG() {  // a jeep's or a tank's machine gun, worked by a gunner
+        static const VehicleGun kGun{180, 0.12f, 8, 22, 0.2f, 5, 0};
+        return kGun;
+    }
     const VehicleGun* GunInHand(const Player& p) const {  // a driver's, if he drives something armed, or a gunner's
         static const VehicleGun& kMinigun = Minigun();
         const Body* b = p.body.get();
         if (!b || !b->vehicle || b->seat < 0) return nullptr;
         if (b->seat == 0) return DriverGun(b->vehicle->type);
         const Seat& seat = b->vehicle->seats[size_t(b->seat)];
-        return Aircraft(b->vehicle->type) && seat.gun ? &kMinigun : nullptr;
+        return !seat.gun ? nullptr : Aircraft(b->vehicle->type) ? &kMinigun : &HeavyMG();
     }
     static float BulletDamage(int type) {
         switch (type) {
@@ -1977,6 +2006,7 @@ private:
     void HurtVehicle(Vehicle& v, float damage, Player* by) {
         if (v.health <= 0 || damage <= 0 || v.gone || round_over_) return;
         if (by && SideOf(v) == by->team && !Empty(v)) return;  // no harm to friends
+        if (by && by->bot && v.team == by->team && Empty(v)) return;  // nor strays into its side's parked vehicles
         v.health -= damage;
         v.ghost->dirty |= 1;
         for (const Seat& seat : v.seats)  // whoever is in it knows they are under fire
@@ -2502,10 +2532,8 @@ private:
         w.Unorm(1, 32);
     }
 
-    static float Turn(float a) {  // into -pi..pi
-        while (a > 3.1415927f) a -= 6.2831853f;
-        while (a < -3.1415927f) a += 6.2831853f;
-        return a;
+    static float Turn(float a) {  // into -pi..pi; it may come from the client's memory, so any number at all
+        return std::isfinite(a) ? std::remainder(a, 6.2831853f) : 0.f;
     }
 
     void Hurt(Player& p, Player* by, float damage, const Vec3& push) {
@@ -2560,19 +2588,25 @@ private:
         return false;
     }
 
-    // The flag of a side nearest a helicopter whose pilot is on his way or spinning up, with a gun no one mans, if one is
-    // near enough to walk to it from there.
-    int GunnerWanted(int team, const std::vector<int>& mine) const {
+    static constexpr double kCrewWait = 8;  // how long a driver waits for someone to man the gun
+    static bool GunFree(const Vehicle& v) {
+        return std::any_of(v.seats.begin(), v.seats.end(), [](const Seat& s) { return s.gun && s.rider < 0 && s.coming < 0; });
+    }
+    // The flag of a side nearest a vehicle whose driver is on his way or waiting, with a gun no one mans, if one is near
+    // enough to walk to it from there.
+    int GunnerWanted(int team, double now) const {
+        for (bool air : {true, false})  // the helicopters first
         for (const auto& owned : vehicles_) {
             const Vehicle& v = *owned;
-            if (v.team != team || !Aircraft(v.type) || v.gone || v.health <= 0 || v.seats.empty() || v.flight == 2) continue;
-            bool pilot = v.claimed >= 0 || (v.seats[0].rider >= 0 && players_[size_t(v.seats[0].rider)].bot && v.flight == 1);
-            bool free = std::any_of(v.seats.begin(), v.seats.end(), [](const Seat& s) { return (s.gun || s.open) && s.rider < 0 && s.coming < 0; });
+            if (v.team != team || v.gone || v.health <= 0 || v.seats.empty() || v.flight == 2 || Aircraft(v.type) != air) continue;
+            bool pilot = v.claimed >= 0 || (v.seats[0].rider >= 0 && players_[size_t(v.seats[0].rider)].bot &&
+                                            (air ? v.flight == 1 : now < v.taken_at + kCrewWait - 3));
+            bool free = GunFree(v) || (air && std::any_of(v.seats.begin(), v.seats.end(), [](const Seat& s) { return s.open && s.rider < 0 && s.coming < 0; }));
             if (!pilot || !free) continue;
             int best = -1;
-            float nearest = 140;
-            for (int i : mine)
-                if (float d = (flags_[size_t(i)].pos - v.pos).Flat(); d < nearest) nearest = d, best = i;
+            float nearest = air ? 140.f : 35.f;
+            for (size_t i = 0; i < flags_.size(); i++)
+                if (float d = (flags_[i].pos - v.pos).Flat(); flags_[i].owner == team && d < nearest) nearest = d, best = int(i);
             if (best >= 0) return best;
         }
         return -1;
@@ -2605,14 +2639,15 @@ private:
                 std::erase_if(mine, [this](int i) { return flags_[size_t(i)].base; });
             int flag = p.spawn_flag >= 0 && flags_[size_t(p.spawn_flag)].owner == p.team ? p.spawn_flag
                                                                                          : mine[size_t(Pick(int(mine.size())))];
-            if (p.bot)
-                if (int near = GunnerWanted(p.team, mine); near >= 0) flag = near;  // a helicopter of its side waits for a gunner
+            int wanted = p.bot ? GunnerWanted(p.team, now) : -1;  // a vehicle of its side waits for a gunner
+            if (wanted >= 0) flag = wanted;
             if (p.bot) ChooseKit(p);
             Vec3 at;
             SpawnPlace(flag, at);
             p.wants_spawn = false;
             Vec3 d = flags_[2].pos - at;
             Spawn(p, at, std::atan2(-d.x, d.z));
+            if (wanted >= 0) p.mind.next_car = now + 3;  // for that gun, not to take a vehicle of its own
             spawned++;
         }
     }
@@ -3039,7 +3074,7 @@ private:
     void ChangeLevel(int next) {
         LOGI("bots: next map %s", kLevels[next].name);
         level_ = next;
-        running_ = false, changing_ = true;
+        running_ = false, changing_ = true, searching_ = -1;
         ride_ = kOnFoot, grant_ = false, release_ = false;
         link.DestroyAll();
         players_.clear(), flags_.clear(), corpses_.clear(), shells_.clear(), strikes_.clear(), vehicles_.clear(), trees_.clear();
@@ -3216,7 +3251,7 @@ private:
             for (const Player& o : players_)
                 if (&o != &p && o.team == p.team && o.mind.flag == int(i)) d += 70;
             d *= Random(0.7f, 1.4f);
-            if (d < best) best = d, choice = int(i);
+            if (choice < 0 || d < best) best = d, choice = int(i);
         }
         p.mind.flag = choice;
         if (choice < 0) return;
