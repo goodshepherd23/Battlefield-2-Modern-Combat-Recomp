@@ -150,6 +150,8 @@ private:
     void Result(const Sent& sent, bool ok);
     void SendPacket(uint16_t dest, uint8_t type, const BitWriter& body);
     void SendData(const BitWriter& payload, Sent sent);
+    void SendNumbered(const BitWriter& payload);
+    void Unjam(double now);
     bool SendApp(double now);
     bool WindowFull() const { return ((tx_ - acked_) & 1023) >= 30; }
     void Wire(std::vector<uint8_t> packet);
@@ -159,6 +161,8 @@ private:
     bool up_ = false, has_addr_ = false;
     int step_ = 0;
     double step_time_ = 0, next_send_ = 0, last_heard_ = 0;
+    double next_probe_ = 0;  // while the window is full: when to send a keepalive, and whether one has its number yet
+    bool probing_ = false;
     uint16_t client_ = 0;
     uint32_t tx_ = 0, acked_ = 0, rx_ = 0, mask_ = 0;
     uint8_t control_ = 0, event_seq_ = 0;

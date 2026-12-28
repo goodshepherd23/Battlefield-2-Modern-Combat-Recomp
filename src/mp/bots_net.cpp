@@ -95,13 +95,37 @@ void Link::SendPacket(uint16_t dest, uint8_t type, const BitWriter& body) {
 
 void Link::SendData(const BitWriter& payload, Sent sent) {
     tx_ = (tx_ + 1) & 1023;
+    inflight_[tx_] = std::move(sent);
+    SendNumbered(payload);
+}
+
+// a data packet under the last number given out
+void Link::SendNumbered(const BitWriter& payload) {
     BitWriter w;
     w.U(0, 6), w.U(client_, 16), w.U(kData, 8), w.U(tx_, 10), w.U(rx_, 10), w.U(mask_, 32), w.U(0, 6);
     w.Append(payload);
     std::vector<uint8_t> p = Finish(w);
     Checksum(p);
-    inflight_[tx_] = std::move(sent);
     Wire(std::move(p));
+}
+
+// When a whole window of packets is lost, the game has nothing new to acknowledge, so neither side would send again.
+// The game takes numbers up to 32 ahead and the window ends at 30: a keepalive with one more number gets through, and
+// the answer says which packets were lost. It repeats under the same number until then.
+void Link::Unjam(double now) {
+    constexpr double kProbeEvery = 0.5;
+    if (!WindowFull()) {
+        next_probe_ = now + kProbeEvery;
+        probing_ = false;
+        return;
+    }
+    if (now < next_probe_) return;
+    next_probe_ = now + kProbeEvery;
+    BitWriter w;
+    w.B(true), w.U(1, 4);
+    if (probing_) SendNumbered(w);
+    else SendData(w, {});
+    probing_ = true;
 }
 
 void Link::Receive(const uint8_t* p, size_t n, double now) {
@@ -188,7 +212,7 @@ void Link::Data(const uint8_t* p, size_t n, double now) {
     uint32_t seq = r.U(10), ack = r.U(10), mask = r.U(32);
     r.U(6);
     uint32_t d = (seq - rx_) & 1023, a = (ack - acked_) & 1023;
-    if (d < 1 || d > 32) return;
+    if (d > 32) return;  // 0: a keepalive, sent under the last number while the game's own window is full
     last_heard_ = now;
     if (a >= 1 && a <= 32) {
         for (int i = int(a) - 1; i >= 0; i--) {
@@ -201,7 +225,7 @@ void Link::Data(const uint8_t* p, size_t n, double now) {
         }
         acked_ = ack;
     }
-    mask_ = (d >= 32 ? 0 : mask_ << d) | 1;
+    if (d) mask_ = (d >= 32 ? 0 : mask_ << d) | 1;
     rx_ = seq;
     if (!r.U(1)) return;  // the streams: what the client does is read where it does it, see the hooks in bots.cpp
     if (r.U(4) != 2) return;
@@ -345,6 +369,7 @@ void Link::Tick(double now) {
         on_closed("no answer from the game");
         return;
     }
+    Unjam(now);
     if (now < next_send_) return;
     next_send_ = now + 1.0 / 30;
     for (int i = 0; i < 4 && !WindowFull(); i++)
