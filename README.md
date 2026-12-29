@@ -233,9 +233,13 @@ count from the next match. With 0 bots there is no match, and you get the game's
   patrol the coast. You can fly a helicopter yourself, rockets
   included. You can't take the gun of a vehicle a bot is driving, but you can ride in its open seats. Vehicles take damage from bullets and blasts, burn out, and come back at their base a little later. One
   left empty far from its base goes back there too, and a helicopter with no pilot comes down.
+- **Fixed guns:** most flags have one or two machine guns on tripods nearby, and so do most bases. Some maps also have
+  grenade launchers, Stinger launchers that follow helicopters, and anti-tank missiles. Either side can use any of them:
+  walk up to one and press E (LB). Bots man them to guard a flag or shoot at an enemy they've seen, then move on when
+  nobody comes.
 - **Leaving:** press Start (Esc), choose **Exit game** and then **Yes**. You're back at the game's main menu.
 
-**What's missing:** the fixed guns aren't there. There's no Capture the Flag and no playing with other people, and your score isn't kept. The game was only ever
+**What's missing:** there's no Capture the Flag and no playing with other people, and your score isn't kept. The game was only ever
 the player's half of multiplayer, so the server and the bots are new, written for this port. The level files don't say
 where the flags were, so each map's five flags were placed by hand at its landmarks, using the game's own names for
 them where there is one. The port also picks where each vehicle parks. How hard weapons hit, how much a vehicle takes
