@@ -72,6 +72,7 @@ private:
     float best_distance_ = 0;
     bool busy_ = false;
     float searching_wide_ = 0;
+    size_t most_ = 0;
     bool sea_ = false;
     Vec3 start_;
 };

@@ -265,6 +265,11 @@ void DrawRows() {
     Heading("MULTIPLAYER");
     changed |= StepNumber("Bots, from the next match", game::g_bots, 0, 15, 1,
                           game::g_bots ? std::to_string(game::g_bots) : std::string("NONE"));
+    {
+        static const uint32_t modes[] = {0, 1};
+        static const char* const names[] = {"CONQUEST", "CAPTURE THE FLAG"};
+        changed |= StepList("Game mode, from the next match", game::g_bots_mode, modes, names);
+    }
     static const char* const kMaps[] = {"EVERY MAP IN TURN", "BACKSTAB", "DEADLY PASS", "BRIDGE TOO FAR", "DAMMAGE",
                                         "HARBOR EDGE", "HONOR", "LITTLE BIG EYE", "MISSILE CRISIS", "COLD FRONT",
                                         "RUSSIAN BORDER", "SPECIAL OP", "THE BLACK GOLD", "THE NEST"};

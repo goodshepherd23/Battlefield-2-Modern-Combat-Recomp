@@ -19,6 +19,7 @@ extern bool g_low_latency;            // the swap chain queues one frame; read w
 extern bool g_show_fps;
 extern bool g_weapon_recoil;
 extern uint32_t g_bots_map;  // multiplayer: 0 every map in turn, else the game's level index + 1
+extern uint32_t g_bots_mode;  // multiplayer: 0 Conquest, 1 Capture the Flag
 extern uint32_t g_bots;      // multiplayer: how many bots play the local match, 0 none, the game's sign-in screen
 extern bool g_cheat_health;  // cheats (src/game/hooks.cpp): the player can't be hurt
 extern bool g_cheat_ammo;    // the player's clip refills on every shot

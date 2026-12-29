@@ -28,13 +28,14 @@ namespace game {
 extern uint32_t g_play_buttons;  // the local player's input (controls.cpp)
 extern uint32_t g_bots;          // setting: how many bots, 0 no local match
 extern uint32_t g_bots_map;      // setting: 0 every map in turn, else one map, its level index + 1
+extern uint32_t g_bots_mode;     // setting: 0 Conquest, 1 Capture the Flag
 }
 
 namespace bots {
 namespace {
 
 enum GhostType : uint8_t {
-    kPlayer = 0, kSoldier = 1, kTeam = 5, kCapturePoint = 6, kSpawnMarker = 7, kMissile = 9, kGrenade = 0xE, kExplosionPack = 0xF, kMenu = 0xC, kView = 0xD, kWorldRoot = 0x12, kCamera = 0x17,
+    kPlayer = 0, kSoldier = 1, kTeam = 5, kCapturePoint = 6, kSpawnMarker = 7, kPickup = 4, kMapMarker = 8, kMissile = 9, kHudIcon = 0xA, kClockLine = 0xB, kGrenade = 0xE, kExplosionPack = 0xF, kMenu = 0xC, kView = 0xD, kWorldRoot = 0x12, kCamera = 0x17,
     kLevelSettings = 0x13, kPossession = 0x19, kVehicle = 2, kComponent = 0x1C, kSimulation = 0x11
 };
 enum CameraMode { kCameraPlayer = 3, kCameraStill = 9 };
@@ -156,6 +157,7 @@ struct Mind {  // what a bot is up to
     Vehicle* car = nullptr;  // on the way to drive it
     double next_car = 0, next_gun = 0;
     int car_stuck = 0;
+    int boxed = 0;  // searches in a row that got nowhere at all
     Vec3 goal, seen_at;
     double flag_until = 0, next_look = 0, seen_since = 0, last_seen = -100, next_shot = 0, next_strafe = 0, reloaded = 0,
            stuck_since = 0, squeeze_until = 0, alarmed = -100, next_grenade = 0;
@@ -164,7 +166,7 @@ struct Mind {  // what a bot is up to
 
 struct Player {
     Ghost* ghost = nullptr;
-    int slot = 0, team = 0, kit = 0, score = 0, kills = 0, deaths = 0;
+    int slot = 0, team = 0, kit = 0, score = 0, kills = 0, deaths = 0, captures = 0;
     bool bot = true, wants_spawn = false;
     std::string name;
     std::shared_ptr<Body> body;
@@ -186,6 +188,13 @@ struct Flag {
     bool base = false;  // cannot be taken
     float raised = 1;  // how far up the owner's colours are; for a neutral flag, the attacker's
     Ghost *ghost = nullptr, *marker = nullptr;
+    // Capture the Flag: no flags to hold but places to start from, each side's flag, and the stand it belongs on
+    enum Kind { kHold, kStart, kBanner, kStand } kind = kHold;
+    int carrier = -1;    // who has a side's flag, his slot
+    bool away = false;   // not on its stand
+    double return_at = 0;  // lying about: when it goes back by itself
+    Ghost* icon = nullptr;
+    bool Start() const { return kind == kHold || kind == kStart; }  // a place to come back to life at
 };
 
 // A map's flags, in the order team 1's base, its forward flag, the centre, team 0's forward flag, team 0's base. The
@@ -280,6 +289,146 @@ const LevelInfo kLevels[] = {
 };
 constexpr int kLevelCount = int(std::size(kLevels));
 
+// Capture the Flag: each side's stand and the places it starts from, side 0's first. Chosen like the flags above: the
+// level files have none. The ways between them were checked with the level's own ground and buildings.
+struct CtfSide {
+    Vec3 stand;
+    FlagSpot start[3];
+};
+const CtfSide kCtf[][2] = {
+    {  // BackStab
+        {{547.5f, 12.15f, 735.5f},
+         {{"Camo Tent", {504.5f, 13.23f, 723.5f}, 0, true},
+          {"Lower Slope", {480.5f, 9.33f, 687.5f}, 0, true},
+          {"Power Line", {606.5f, 12.2f, 720.5f}, 0, true}}},
+        {{690.5f, 10.82f, 376.5f},
+         {{"Trenches", {678.5f, 8.4f, 315.5f}, 1, true},
+          {"East Flat", {753.5f, 7.73f, 369.5f}, 1, true},
+          {"Supply Road", {723.5f, 8.2f, 315.5f}, 1, true}}},
+    },
+    {  // DeadlyPass
+        {{689.5f, -22.71f, 496.5f},
+         {{"East Ruins", {747.5f, -23.63f, 513.5f}, 0, true},
+          {"East Fence", {747.5f, -22.74f, 555.5f}, 0, true},
+          {"East Road", {744.5f, -23.16f, 468.5f}, 0, true}}},
+        {{295.5f, -26.08f, 549.5f},
+         {{"West Ruins", {231.5f, -27.44f, 543.5f}, 1, true},
+          {"Ruins South", {243.5f, -26.94f, 585.5f}, 1, true},
+          {"West Road", {231.5f, -27.77f, 501.5f}, 1, true}}},
+    },
+    {  // BridgeTooFar
+        {{782.5f, 0.97f, 508.5f},
+         {{"Repair Yard", {843.5f, 0.97f, 498.5f}, 0, true},
+          {"Eastern Container Area", {831.5f, 0.97f, 558.5f}, 0, true},
+          {"Chinese Base", {831.5f, 0.97f, 456.5f}, 0, true}}},
+        {{402.5f, 0.97f, 652.5f},
+         {{"Western Docks", {330.5f, 0.97f, 663.5f}, 1, true},
+          {"Container Storage", {327.5f, 0.97f, 621.5f}, 1, true},
+          {"Dock Road", {414.5f, 0.97f, 609.5f}, 1, true}}},
+    },
+    {  // Dammage
+        {{274.5f, 1.21f, 712.5f},
+         {{"Temple Shore", {336.5f, 2.85f, 735.5f}, 0, true},
+          {"Temple Gate", {274.5f, 2.92f, 675.5f}, 0, true},
+          {"Harbour West", {393.5f, 2.75f, 714.5f}, 0, true}}},
+        {{507.5f, 6, 444.5f},
+         {{"Collapsed Tunnel", {549.5f, 6, 459.5f}, 1, true},
+          {"Street East", {568.5f, 6, 476.5f}, 1, true},
+          {"Flooded Street", {489.5f, 1.15f, 507.5f}, 1, true}}},
+    },
+    {  // HarborEdge
+        {{407.5f, 5.99f, 401.5f},
+         {{"Station Road", {384.5f, 5.99f, 456.5f}, 0, true},
+          {"Parking Deck", {465.5f, 6.24f, 393.5f}, 0, true},
+          {"Station Yard", {354.5f, 5.99f, 423.5f}, 0, true}}},
+        {{551.5f, -0.01f, 704.5f},
+         {{"US Landing", {585.5f, -0.01f, 738.5f}, 1, true},
+          {"Pipe Yard", {582.5f, -0.01f, 672.5f}, 1, true},
+          {"Docks", {561.5f, -0.01f, 627.5f}, 1, true}}},
+    },
+    {  // Honor
+        {{630.5f, 5.35f, 474.5f},
+         {{"Temple Road", {615.5f, 10.31f, 414.5f}, 0, true},
+          {"East Bank", {675.5f, 12.04f, 432.5f}, 0, true},
+          {"Eastern Flats", {723.5f, 5.9f, 462.5f}, 0, true}}},
+        {{361.5f, 14.89f, 583.5f},
+         {{"Hillside", {369.5f, 24.53f, 651.5f}, 1, true},
+          {"Upper Village", {399.5f, 23.26f, 621.5f}, 1, true},
+          {"Lower Valley", {285.5f, 4.48f, 606.5f}, 1, true}}},
+    },
+    {  // LittleBigEye
+        {{645.5f, 19.18f, 744.5f},
+         {{"Farm Field", {642.5f, 17.14f, 807.5f}, 0, true},
+          {"Donkey Farm", {699.5f, 16.63f, 816.5f}, 0, true},
+          {"Corn Fields", {609.5f, 17.07f, 780.5f}, 0, true}}},
+        {{342.5f, 29.88f, 402.5f},
+         {{"Small Village", {282.5f, 17.31f, 345.5f}, 1, true},
+          {"Village Fields", {273.5f, 17.15f, 387.5f}, 1, true},
+          {"West Fields", {273.5f, 17.14f, 429.5f}, 1, true}}},
+    },
+    {  // MissileCrisis
+        {{621.5f, 120.82f, 254.5f},
+         {{"Silo Road", {681.5f, 123.69f, 222.5f}, 0, true},
+          {"Factory Sheds", {537.5f, 114.4f, 252.5f}, 0, true},
+          {"Container Yard", {640.5f, 120.79f, 223.5f}, 0, true}}},
+        {{378.5f, 88.21f, 621.5f},
+         {{"Ravine", {353.5f, 84.58f, 637.5f}, 1, true},
+          {"Lower Ravine", {312.5f, 76.82f, 660.5f}, 1, true},
+          {"EU Base", {232.5f, 71.42f, 712.5f}, 1, true}}},
+    },
+    {  // ColdFront
+        {{367.5f, 17.66f, 655.5f},
+         {{"Lower Bowl", {342.5f, 3.08f, 720.5f}, 0, true},
+          {"Bowl Road", {384.5f, 2.79f, 732.5f}, 0, true},
+          {"West Bowl", {300.5f, 3.55f, 714.5f}, 0, true}}},
+        {{510.5f, 7.19f, 360.5f},
+         {{"Ruins", {576.5f, 7.19f, 369.5f}, 1, true},
+          {"Ruins North", {510.5f, 9.03f, 300.5f}, 1, true},
+          {"Pass Road", {618.5f, 6.52f, 381.5f}, 1, true}}},
+    },
+    {  // RussianBorder
+        {{651.5f, 0.1f, 407.5f},
+         {{"Train Yard", {645.5f, 0.05f, 372.5f}, 0, true},
+          {"Sidings", {648.5f, 0.12f, 330.5f}, 0, true},
+          {"Freight House", {660.5f, 0.28f, 465.5f}, 0, true}}},
+        {{405.5f, 0.17f, 546.5f},
+         {{"EU Ramp", {399.5f, -0.21f, 615.5f}, 1, true},
+          {"The Factory", {432.5f, 0.07f, 588.5f}, 1, true},
+          {"Edge of Town", {468.5f, 0.06f, 630.5f}, 1, true}}},
+    },
+    {  // SpecialOp
+        {{440.5f, 39.82f, 205.5f},
+         {{"Chinese Base", {541.5f, 39.85f, 232.5f}, 0, true},
+          {"Loading Bay", {413.5f, 39.82f, 235.5f}, 0, true},
+          {"Flight Line", {480.5f, 39.82f, 232.5f}, 0, true}}},
+        {{470.5f, 23.77f, 430.5f},
+         {{"The Crossing", {436.5f, 23.78f, 428.5f}, 1, true},
+          {"Valley Road", {510.5f, 23.78f, 429.5f}, 1, true},
+          {"Valley Road East", {552.5f, 23.78f, 428.5f}, 1, true}}},
+    },
+    {  // TheBlackGold
+        {{925.5f, 14.83f, 128.5f},
+         {{"Container Post", {951.5f, 21.33f, 78.5f}, 0, true},
+          {"South Hill", {879.5f, 22.53f, 99.5f}, 0, true},
+          {"East Slope", {918.5f, 17.95f, 210.5f}, 0, true}}},
+        {{633.5f, 4.91f, 251.5f},
+         {{"Airfield West", {690.5f, 4.77f, 261.5f}, 1, true},
+          {"US Air Base", {729.5f, 4.62f, 279.5f}, 1, true},
+          {"West Hill", {609.5f, 23.23f, 210.5f}, 1, true}}},
+    },
+    {  // TheNest
+        {{741.5f, 30.04f, 392.5f},
+         {{"MEC Base", {804.5f, 30.57f, 387.5f}, 0, true},
+          {"Radar Station", {807.5f, 30.57f, 429.5f}, 0, true},
+          {"Warehouse", {765.5f, 28.69f, 450.5f}, 0, true}}},
+        {{489.5f, 26.42f, 528.5f},
+         {{"The West Bridge", {435.5f, 29.5f, 573.5f}, 1, true},
+          {"Village Street", {492.5f, 26.39f, 603.5f}, 1, true},
+          {"Mosaic Square", {498.5f, 24.62f, 645.5f}, 1, true}}},
+    },
+};
+static_assert(std::size(kCtf) == std::size(kLevels));
+
 // the map after `level`: the one the setting names, or the next playable one in turn
 int NextLevel(int level) {
     int fixed = int(game::g_bots_map) - 1;
@@ -364,7 +513,11 @@ struct GunSpot {
     const char* record;
     float x, y, z, yaw;
 };
-std::span<const GunSpot> GunSpots(int level) {
+std::span<const GunSpot> GunSpots(int level, bool ctf) {
+    if (ctf) {  // the one map with a gun in this mode
+        static const GunSpot kPass[] = {{"US_ATGM_Stationary", 525.8f, -22.0f, 511.1f, 4.71f}, {"US_ATGM_Stationary", 494.5f, -22.0f, 504.6f, 1.05f}};
+        return level == 1 ? kPass : std::span<const GunSpot>{};
+    }
     static const GunSpot kBackstab[] = {
         {"Gameplay_Stinger_launcher", 857.6f, 3.5f, 149.9f, 5.76f}, {"Gameplay_AC_Kord_pod", 672.5f, 14.8f, 366.5f, 2.44f},
         {"Gameplay_US_M2_vehicle", 661.5f, 14.4f, 377.5f, 5.76f}, {"US_ATGM_Stationary", 521.5f, 9.0f, 505.0f, 2.44f},
@@ -445,6 +598,54 @@ std::span<const GunSpot> GunSpots(int level) {
     static const std::span<const GunSpot> kAll[] = {kBackstab, kDeadlyPass, kBridgeTooFar, kDammage, kHarborEdge, kHonor, kLittleBigEye,
                                                     kMissileCrisis, kColdFront, kRussianBorder, kSpecialOp, kTheBlackGold, kTheNest};
     return level >= 0 && size_t(level) < std::size(kAll) ? kAll[level] : std::span<const GunSpot>{};
+}
+// Capture the Flag's: the game loads fewer kinds for it, and no aircraft.
+std::span<const VehicleSpot> CtfVehicles(int level) {
+    static const VehicleSpot k0[] = {
+        {"Gameplay_BMP2", 0}, {"Gameplay_AC_Pickup", 0}, {"Gameplay_AC_Sedan", 0}, {"Gameplay_US_M6_TEM", 1},
+        {"Gameplay_US_M6_TEM", 1},
+    };
+    static const VehicleSpot k1[] = {
+        {"Gameplay_2S25", 0}, {"Gameplay_AC_Otokar", 0}, {"Gameplay_AC_Pickup", 0}, {"Gameplay_US_Abrams_TEM", 1},
+        {"US_Humvee_Vehicle", 1}, {"US_Humvee_Vehicle", 1},
+    };
+    static const VehicleSpot k2[] = {
+        {"CH_FAV_Vehicle", 0}, {"CH_FAV_Vehicle", 0}, {"US_Humvee_Vehicle", 1}, {"US_Humvee_Vehicle", 1},
+    };
+    static const VehicleSpot k3[] = {
+        {"Gameplay_PBL", 0, 421, 699}, {"Gameplay_Stinger_Vehicle", 1, 441, 561},
+    };
+    static const VehicleSpot k4[] = {
+        {"Gameplay_CH_T98", 0}, {"Gamplay_CH_BMD3", 0}, {"CH_FAV_Vehicle", 0}, {"Gameplay_US_Abrams_TEM", 1},
+        {"Gameplay_US_M6_TEM", 1}, {"US_Humvee_Vehicle", 1},
+    };
+    static const VehicleSpot k5[] = {
+        {"Gameplay_PBL", 0, 579, 439}, {"Gameplay_Stinger_Vehicle", 1, 379, 523},
+    };
+    static const VehicleSpot k6[] = {
+        {"CH_FAV_Vehicle", 0}, {"CH_FAV_Vehicle", 0}, {"Gameplay_US_DPV", 1}, {"Gameplay_US_DPV", 1},
+    };
+    static const VehicleSpot k7[] = {
+        {"Gamplay_CH_BMD3", 0}, {"CH_FAV_Vehicle", 0}, {"Gameplay_AC_Pickup", 0}, {"Gameplay_strf90", 1},
+        {"EU_Mowag_Vehicle", 1}, {"EU_Mowag_Vehicle", 1},
+    };
+    static const VehicleSpot k8[] = {
+        {"Gamplay_CH_BMD3", 0}, {"Gamplay_CH_BMD3", 0}, {"Gameplay_strf90", 1}, {"Gameplay_strf90", 1},
+    };
+    static const VehicleSpot k9[] = {
+        {"CH_FAV_Vehicle", 0}, {"Gameplay_AC_Pickup", 0}, {"EU_Mowag_Vehicle", 1}, {"EU_Mowag_Vehicle", 1},
+    };
+    static const VehicleSpot k10[] = {
+        {"Gameplay_AC_Pickup", 0}, {"Gameplay_AC_Sedan", 0}, {"Gameplay_AC_Pickup", 1}, {"Gameplay_AC_Sedan", 1},
+    };
+    static const VehicleSpot k11[] = {
+        {"Gameplay_PBL", 0, 915, 439}, {"Gameplay_Stinger_Vehicle", 1, 639, 311},
+    };
+    static const VehicleSpot k12[] = {
+        {"Gameplay_AC_Otokar", 0}, {"Gameplay_AC_Otokar", 0}, {"US_Humvee_Vehicle", 1}, {"US_Humvee_Vehicle", 1},
+    };
+    static const std::span<const VehicleSpot> kAll[] = {k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12};
+    return level >= 0 && size_t(level) < std::size(kAll) ? kAll[level] : std::span<const VehicleSpot>{};
 }
 std::span<const VehicleSpot> VehicleSpots(int level) {
     static const VehicleSpot kBackStab[] = {
@@ -688,8 +889,8 @@ public:
 
     bool Start() {
         static int last = -1;
-        level_ = last = NextLevel(last);
-        LOGI("bots: the match is on %s", kLevels[level_].name);
+        level_ = last = NextLevel(last), ctf_ = game::g_bots_mode == 1;
+        LOGI("bots: the match is on %s%s", kLevels[level_].name, ctf_ ? ", Capture the Flag" : "");
         link.on_connected = [this] { link.Event(9); };
         link.on_closed = [this](const std::string& why) {
             LOGI("bots: connection closed, %s", why.c_str());
@@ -729,6 +930,7 @@ public:
         link.Tick(now);
     }
 
+    bool Ctf() const { return ctf_; }
     void LevelLoaded() {
         if (link.up()) link.Event(2);
     }
@@ -760,7 +962,7 @@ public:
                 uint32_t text = R32(value + 0x18) >= 0x10 ? R32(value + 4) : value + 4;
                 std::string name = static_cast<char*>(HostPtr(text));
                 for (size_t i = 0; i < flags_.size(); i++)
-                    if (flags_[i].name == name && flags_[i].owner == me.team) me.spawn_flag = int(i), me.wants_spawn = true;
+                    if (flags_[i].Start() && flags_[i].name == name && flags_[i].owner == me.team) me.spawn_flag = int(i), me.wants_spawn = true;
                 break;
             }
             case 0x16:
@@ -879,7 +1081,7 @@ private:
         LOGI("bots: client progress %d", v);
         if (v == 1) {
             BitWriter w;
-            w.U(uint32_t(level_), 8), w.Str("conquest");
+            w.U(uint32_t(level_), 8), w.Str(ctf_ ? "capturetheflag" : "conquest");
             link.Event(1, w);
         } else if (v == 2) {
             Build();
@@ -933,6 +1135,272 @@ private:
         return kGuns[0];
     }
 
+    // the marker on the map to start from
+    void MakeStart(Flag& f, size_t i) {
+        f.marker = Make(kSpawnMarker, 1, [&f, i](BitWriter& w) {
+            w.Str(f.name);
+            w.Rel(f.pos);
+            w.Quat(0, 0, 0, 1, 8);
+            w.Pos({f.pos.x, f.pos.y + 20, f.pos.z - 20});
+            w.Str(f.name);
+            w.U(0, 2), w.U(uint32_t(i), 8), w.B(false);
+        }, [&f](BitWriter& w, uint32_t m) {
+            w.B(m & 1);
+            if (m & 1) w.U(uint32_t(f.owner), 2);
+        });
+    }
+
+    // ---- Capture the Flag
+
+    // flags_ in this mode: three places to start from for side 1, three for side 0, the flags of sides 0 and 1, their stands
+    static constexpr size_t kBannerAt = 6, kStandAt = 8;
+    static constexpr int kCaptureLimit = 5;
+    static constexpr float kRoundTime = 15 * 60, kLiesFor = 30, kTouch = 2.5f;
+    enum Icon { kIconPole = 14, kIconDropped = 12, kIconTaken = 13, kSignDropped = 60, kSignTaken = 63 };
+    // the game's own messages, by the hash of their names; %1 is a player's name
+    enum Text : uint32_t {
+        kSomeoneTook = 0x9E595C93, kSomeoneDropped = 0xA5C9BA2D, kSomeoneReturned = 0x4A6B583D, kSomeoneCaptured = 0x30924D0C,
+        kYouTook = 0xCEFDA41A, kEnemyHasIt = 0x1592DD43, kYoursReturned = 0xCD14FF95, kTheirsReturned = 0x0358E239,
+        kYouReturned = 0x6A588C6B, kYouCaptured = 0xC7E9641A
+    };
+    // and its announcer's lines in this mode, from the side of who hears them
+    enum Line { kOursTaken = 0, kOneDropped = 1, kOursReturned = 2, kOursCaptured = 3, kTheirsTaken = 4, kTheirsCaptured = 5 };
+
+    void Tell(Text text, const std::string* name, int category) {
+        BitWriter w;
+        w.U(uint32_t(category), 2), w.B(true), w.U(text, 32), w.U(name ? 1 : 0, 3);
+        if (name) w.U(1, 2), w.Str(*name);
+        w.Unorm(5.f / 7200, 16), w.Unorm(0, 8);
+        link.Event(5, w);
+    }
+    void Announce(Line line) {
+        BitWriter w;
+        w.U(line, 8), w.U(uint32_t(players_[0].team), 2), w.B(true);
+        link.Event(6, w);
+    }
+
+    Flag& Banner(int team) { return flags_[kBannerAt + size_t(team)]; }
+    bool Carries(const Player& p) const { return ctf_ && flags_[kBannerAt + size_t(p.team ^ 1)].carrier == p.slot; }
+
+    int PickupTemplate(std::string_view name) {
+        uint32_t list = R32(0x45C474), hash = ResHash(name);
+        uint32_t begin = list ? R32(list + 0x28) : 0, end = list ? R32(list + 0x2C) : 0;
+        for (uint32_t i = 0; begin + 4 * i < end && i < 256; i++) {
+            uint32_t e = R32(begin + 4 * i);
+            if (e && R32(e) && R32(e + 0xC) == i && R32(e + 8) == hash) return int(i);
+        }
+        LOGE("bots: no pickup %s", std::string(name).c_str());
+        return -1;
+    }
+
+    void BuildCtf() {
+        flags_.resize(kStandAt + 2);
+        for (int t = 0; t < 2; t++) {
+            const CtfSide& side = kCtf[level_][t];
+            for (size_t k = 0; k < 3; k++) {
+                size_t i = size_t(t ^ 1) * 3 + k;
+                Flag& f = flags_[i];
+                f.kind = Flag::kStart, f.name = side.start[k].name, f.home = f.owner = t, f.base = true;
+                f.pos = guest.Ground(side.start[k].pos);
+                MakeStart(f, i);
+            }
+            Flag &f = Banner(t), &stand = flags_[kStandAt + size_t(t)];
+            stand.kind = Flag::kStand, stand.name = SideName(t) + " stand", stand.home = stand.owner = t, stand.base = true;
+            stand.pos = guest.Ground(side.stand);
+            f.kind = Flag::kBanner, f.name = SideName(t) + " flag", f.home = f.owner = t;
+            f.pos = stand.pos;
+            LOGI("bots: %s at %.1f %.2f %.1f", f.name.c_str(), f.pos.x, f.pos.y, f.pos.z);
+            std::string tag = sides_[t];
+            for (char& c : tag) c = char(std::toupper(static_cast<unsigned char>(c)));
+            if (int templ = PickupTemplate("Objects/Pickup/modifiers.god:Modifiers"); templ >= 0)
+                stand.ghost = Make(kPickup, 2, nullptr, [&stand](BitWriter& w, uint32_t m) {
+                    w.B(true), w.U(3, 4);  // of the shapes it comes in, the base for a flag
+                    w.B(m & 2);
+                    if (m & 2) EulerQ(w, 0, 0, 0), w.Pos(stand.pos), w.U(0, 10), w.U(0, 2);
+                }, templ);
+            int templ = PickupTemplate("Objects/Misc_Objects/CTF/CTF_" + tag + ".god:CTF_" + tag);
+            if (templ < 0) continue;
+            f.ghost = Make(kPickup, 2, nullptr, [this, &f](BitWriter& w, uint32_t m) {
+                w.B(false);
+                w.B(m & 2);
+                if (!(m & 2)) return;
+                EulerQ(w, 0, 0, 0), w.Pos(f.pos), w.U(0, 10);
+                w.U(f.carrier >= 0 ? 1 : 0, 2);  // on a soldier's back, or standing by itself
+                if (f.carrier >= 0) w.U(link.Ref(players_[size_t(f.carrier)].body->ghost), 10);
+            }, templ);
+            f.ghost->ready = [this, &f](uint32_t m) {
+                return f.carrier < 0 || link.Known(players_[size_t(f.carrier)].body->ghost) ? m : 0;
+            };
+            f.marker = Make(kMapMarker, 7, [](BitWriter& w) { w.U(3, 2); }, [this, &f, t](BitWriter& w, uint32_t m) {
+                w.B(m & 1);
+                if (m & 1) w.U(f.carrier >= 0 ? kIconTaken : f.away ? kIconDropped : kIconPole, 16);
+                w.B(m & 1);
+                if (m & 1) w.F32(f.pos.x), w.F32(f.pos.z);
+                w.B(m & 2);
+                if (m & 2) w.U(uint32_t(t), 2), w.U(3, 2);  // in its side's colour, for everybody to see
+                w.B(m & 4);
+                if (m & 4) w.U(link.Ref(f.ghost), 10), w.U(0, 10);  // it goes where the flag goes
+                w.B(false);
+            });
+            f.marker->ready = [this, &f](uint32_t m) { return link.Known(f.ghost) ? m : 0; };
+            f.icon = Sign(t ? 3 : 1, [&f] { return f.away; }, [&f] { return f.carrier >= 0 ? kSignTaken : kSignDropped; });
+        }
+        carrying_ = Sign(0, [this] { return Carries(players_[0]); }, [] { return kSignTaken; });
+        round_ends_ = Now() + kRoundTime;
+        clock_ = Make(kClockLine, 1, [this](BitWriter& w) {
+            w.B(false), w.Str("&&centeralign;&&timer"), w.U(0, 2);
+            w.B(false), w.B(true), Clock(w), w.B(false);
+        }, [this](BitWriter& w, uint32_t m) {
+            w.B(false);
+            w.B(m & 1);
+            if (m & 1) w.B(true), Clock(w), w.Unorm(1.f / 32, 8), w.B(false), w.B(!round_over_), w.B(false);
+        });
+    }
+    void Clock(BitWriter& w) {
+        w.Unorm(float(kRoundTime - std::clamp(round_ends_ - Now(), 0., double(kRoundTime))) / 7200, 16), w.Unorm(kRoundTime / 7200, 16);
+    }
+    // a small picture on the HUD: 1 and 3 are by the flags of side 0 and 1, 0 is by itself
+    Ghost* Sign(int place, std::function<bool()> shown, std::function<Icon()> icon) {
+        return Make(kHudIcon, 1, [place, icon](BitWriter& w) { w.U(uint32_t(place), 4), w.U(icon(), 16); },
+                    [shown, icon](BitWriter& w, uint32_t m) {
+                        w.B(m & 1);
+                        if (m & 1) w.B(shown());
+                        w.B(m & 1);
+                        if (m & 1) w.U(icon(), 16);
+                    });
+    }
+
+    // A flag has changed hands or places: tell the client, and have the bots think again.
+    void Moved(Flag& f) {
+        if (f.ghost) f.ghost->dirty |= 2;
+        if (f.marker) f.marker->dirty |= 1;
+        if (f.icon) f.icon->dirty |= 1;
+        if (carrying_) carrying_->dirty |= 1;
+        f.attacker = f.away ? f.owner ^ 1 : -1;
+        double now = Now();
+        for (Player& p : players_)
+            if (p.bot && p.Alive()) p.mind.flag_until = std::min(p.mind.flag_until, now + Random(0.2f, 1.2f));
+    }
+    void Score(Player& p, int points) { p.score += points, p.ghost->dirty |= 2 | 8; }
+
+    void TakeFlag(Flag& f, Player& p) {
+        f.carrier = p.slot, f.away = true;
+        LOGI("bots: ctf %s takes the %s", p.name.c_str(), f.name.c_str());
+        Tell(kSomeoneTook, &p.name, 0);
+        if (!p.bot) Tell(kYouTook, nullptr, 1);
+        bool ours = f.owner == players_[0].team;
+        if (ours) Tell(kEnemyHasIt, nullptr, 1);
+        Announce(ours ? kOursTaken : kTheirsTaken);
+        Moved(f);
+    }
+    void Home(Flag& f) { f.carrier = -1, f.away = false, f.pos = flags_[kStandAt + size_t(f.owner)].pos; }
+    void ReturnFlag(Flag& f, Player* by) {
+        Home(f);
+        LOGI("bots: ctf %s returned by %s", f.name.c_str(), by ? by->name.c_str() : "nobody");
+        bool ours = f.owner == players_[0].team;
+        if (by) Score(*by, 10), Tell(kSomeoneReturned, &by->name, 0);
+        if (by && !by->bot) Tell(kYouReturned, nullptr, 1);
+        else Tell(ours ? kYoursReturned : kTheirsReturned, nullptr, 1);
+        if (ours) Announce(kOursReturned);
+        Moved(f);
+    }
+    // Someone dies: the flag he had lies where he fell.
+    void Dropped(Player& p, Player* by) {
+        Flag& f = Banner(p.team ^ 1);
+        if (f.carrier != p.slot) return;
+        f.carrier = -1;
+        Vec3 at = p.body->pos;
+        Guest::Hit h = guest.Ray(at + Vec3{0, 1, 0}, at - Vec3{0, 150, 0}, 1 | 2);
+        if (h.hit) at.y = h.at.y;
+        f.pos = at;
+        f.return_at = Now() + (!h.hit || at.y < nav.water - 1.2f ? 5 : kLiesFor);  // no one gets at it down there
+        if (by && by != &p && by->team != p.team) Score(*by, 10);
+        LOGI("bots: ctf %s drops the %s at %.1f %.1f %.1f", p.name.c_str(), f.name.c_str(), at.x, at.y, at.z);
+        Tell(kSomeoneDropped, &p.name, 0);
+        Announce(kOneDropped);
+        Moved(f);
+    }
+    void CaptureFlag(Flag& f, Player& p) {
+        captures_[p.team]++, p.captures++, teams_[p.team]->dirty |= 1;
+        Score(p, 50);
+        for (Player& o : players_)  // whoever saw him home
+            if (&o != &p && o.Alive() && o.team == p.team && (o.body->pos - p.body->pos).Flat() < 30) Score(o, 10);
+        Home(f);
+        LOGI("bots: ctf %s captures the %s, captures %d %d", p.name.c_str(), f.name.c_str(), captures_[0], captures_[1]);
+        Tell(kSomeoneCaptured, &p.name, 0);
+        if (!p.bot) Tell(kYouCaptured, nullptr, 1);
+        Announce(f.owner == players_[0].team ? kOursCaptured : kTheirsCaptured);
+        Moved(f);
+    }
+
+    void Banners(double now) {
+        if (clock_ && now > clock_at_) clock_at_ = now + 20, clock_->dirty |= 1;  // the client's own runs a little fast
+        for (int t = 0; t < 2; t++) {
+            Flag& f = Banner(t);
+            if (f.carrier >= 0) {
+                Player& p = players_[size_t(f.carrier)];
+                f.pos = PreyAt(p);
+                Vec3 d = f.pos - flags_[kStandAt + size_t(p.team)].pos;
+                if (!Banner(p.team).away && d.Flat() < (p.body->vehicle ? 7.f : kTouch) && std::fabs(d.y) < 4) CaptureFlag(f, p);
+                continue;
+            }
+            Player* by = nullptr;
+            float nearest = kTouch;
+            for (Player& p : players_) {
+                if (!p.Alive() || p.body->vehicle || !p.body->outside || (p.team == t && !f.away)) continue;
+                Vec3 d = p.body->pos - f.pos;
+                if (std::fabs(d.y) < 2.5f && d.Flat() < nearest) nearest = d.Flat(), by = &p;
+            }
+            if (by && by->team != t) TakeFlag(f, *by);
+            else if (by || (f.away && now > f.return_at)) ReturnFlag(f, by);
+        }
+        int ahead = captures_[0] == captures_[1] ? -1 : captures_[0] > captures_[1] ? 0 : 1;
+        if (std::max(captures_[0], captures_[1]) >= kCaptureLimit || now > round_ends_) {
+            EndRound(ahead);
+            if (clock_) clock_->dirty |= 1;
+        }
+    }
+    void NewCtfRound() {
+        for (int t = 0; t < 2; t++) Home(Banner(t)), Moved(Banner(t));
+        round_ends_ = Now() + kRoundTime;
+        if (clock_) clock_->dirty |= 1;
+    }
+
+    // What a bot does: home with the flag if it has it; after its own side's flag if that is gone, the ones near first;
+    // along with a friend who has the other's; a few stay by their own; the rest go for the other side's.
+    void ChooseCtf(Player& p, double now) {
+        Mind& m = p.mind;
+        const int own = int(kBannerAt) + p.team, prize = int(kBannerAt) + (p.team ^ 1), stand = int(kStandAt) + p.team;
+        const Flag &ours = flags_[size_t(own)], &theirs = flags_[size_t(prize)];
+        auto far = [&](int i) { return (flags_[size_t(i)].pos - p.body->pos).Flat(); };
+        int side = 0;
+        for (const Player& o : players_) side += o.team == p.team;
+        auto going = [&](int i) {
+            return std::count_if(players_.begin(), players_.end(), [&](const Player& o) {
+                return &o != &p && o.bot && o.Alive() && o.team == p.team && o.mind.flag == i;
+            });
+        };
+        int choice = prize;
+        if (theirs.carrier == p.slot) choice = stand;
+        else if (ours.away && (far(own) < 45 || (going(own) < 4 && (theirs.carrier >= 0 || far(own) < 250)))) choice = own;
+        else if (theirs.carrier >= 0) {
+            const Vehicle* in = players_[size_t(theirs.carrier)].body->vehicle;  // together in one: home
+            choice = far(prize) < 80 && going(prize) < 3 && !(in && in == p.body->vehicle) ? prize : stand;
+        }
+        else if (far(stand) < 150 && going(stand) < std::max(1, side / 6)) choice = stand;
+        const Flag& f = flags_[size_t(choice)];
+        bool moving = f.carrier >= 0, exact = f.kind == Flag::kBanner || Carries(p);
+        Vec3 at = f.pos;
+        double until = now + (moving ? Random(3, 5) : 180);
+        if (choice == m.flag && exact && (m.wants_path || m.at < m.path.size()) && (at - m.goal).Flat() < (moving ? 25 : 1)) {
+            m.flag_until = until;  // on the way already
+            return;
+        }
+        if (!exact) SpawnPlace(choice, at);
+        m.flag = choice, m.goal = at, m.flag_until = until;
+        m.wants_path = true, m.path.clear();
+    }
+
     void Build() {
         LOGI("bots: building the match");
         guest.NewLevel();
@@ -942,35 +1410,27 @@ private:
         LOGI("bots: %u kits, water at %.1f", unsigned(kits_.size()), nav.water);
         players_.clear(), flags_.clear(), corpses_.clear(), shells_.clear(), strikes_.clear(), vehicles_.clear(), trees_.clear();
         round_over_ = 0, searching_ = -1, sea_for_ = -1, bullet_ = 0, searched_.reset();
-        tickets_[0] = tickets_[1] = kTickets;
+        tickets_[0] = tickets_[1] = kTickets, captures_[0] = captures_[1] = 0;
+        clock_ = carrying_ = nullptr;
         root_ = Make(kWorldRoot, 0, [](BitWriter& w) { w.U(0, 10), w.B(false); }, nullptr);
         Make(kLevelSettings, 0, [](BitWriter& w) { w.U(0, 8); }, [](BitWriter& w, uint32_t) { w.U(0, 4); });
         for (int t = 0; t < 2; t++) {
             teams_[t] = Make(kTeam, 1, [t](BitWriter& w) { w.U(uint32_t(t), 2); }, [this, t](BitWriter& w, uint32_t m) {
                 w.B(m & 1);
-                if (m & 1) w.U(uint32_t(std::max(0.f, std::ceil(tickets_[t]))), 12);
+                if (m & 1) w.U(ctf_ ? uint32_t(captures_[t]) : uint32_t(std::max(0.f, std::ceil(tickets_[t]))), 12);
             });
         }
         ReadVehicles();
         MakeVehicles();
-        const std::vector<FlagSpot>& kFlags = kLevels[level_].flags;
-        flags_.resize(kFlags.size());
-        for (size_t i = 0; i < flags_.size(); i++) {
+        if (ctf_) BuildCtf();
+        const std::vector<FlagSpot> kFlags = ctf_ ? std::vector<FlagSpot>{} : kLevels[level_].flags;
+        if (!ctf_) flags_.resize(kFlags.size());
+        for (size_t i = 0; i < kFlags.size(); i++) {
             Flag& f = flags_[i];
             f.name = kFlags[i].name, f.home = f.owner = kFlags[i].owner, f.base = kFlags[i].base;
             f.pos = guest.Ground(kFlags[i].pos);
             LOGI("bots: flag %s at %.1f %.2f %.1f", f.name.c_str(), f.pos.x, f.pos.y, f.pos.z);
-            f.marker = Make(kSpawnMarker, 1, [&f, i](BitWriter& w) {
-                w.Str(f.name);
-                w.Rel(f.pos);
-                w.Quat(0, 0, 0, 1, 8);
-                w.Pos({f.pos.x, f.pos.y + 20, f.pos.z - 20});
-                w.Str(f.name);
-                w.U(0, 2), w.U(uint32_t(i), 8), w.B(false);
-            }, [&f](BitWriter& w, uint32_t m) {
-                w.B(m & 1);
-                if (m & 1) w.U(uint32_t(f.owner), 2);
-            });
+            MakeStart(f, i);
             f.ghost = Make(kCapturePoint, 1, [this, &f](BitWriter& w) {
                 w.Quat(0, 0, 0, 1, 8);
                 w.Pos(f.pos);
@@ -1024,7 +1484,7 @@ private:
                              if (menu_state_ == kMenuKit) w.B(true);
                              if (menu_state_ == kMenuRoundEnd) {
                                  w.U(uint32_t(std::ceil(tickets_[0])), 32), w.U(uint32_t(std::ceil(tickets_[1])), 32);
-                                 w.U(players_[0].team == winner_ ? 1 : 4, 4), w.B(false), w.U(0, 32);
+                                 w.U(winner_ < 0 ? 7 : players_[0].team == winner_ ? 5 : 2, 4), w.B(false), w.U(0, 32);  // draw, victory, defeat
                              }
                          }
                          w.U(0, 3);
@@ -1047,13 +1507,16 @@ private:
                 if (m & 4) w.U(link.Ref(me.ghost), 10);
             });
         };
-        camera_ = camera(kCameraPlayer, flags_[2].pos);
+        Vec3 front = flags_[0].pos;
+        centre_ = flags_[2].pos;
+        if (ctf_) front = flags_[kStandAt + 1].pos, centre_ = (front + flags_[kStandAt].pos) * 0.5f;
+        camera_ = camera(kCameraPlayer, centre_);
         camera_->ready = [this](uint32_t m) { return LocalControl() ? m : 0; };
-        Vec3 back = flags_[0].pos - flags_[2].pos;
+        Vec3 back = front - centre_;
         back.y = 0;
         float length = std::max(1.f, std::sqrt(back.x * back.x + back.z * back.z));
-        Vec3 high = flags_[2].pos + Vec3{back.x / length * 120, 0, back.z / length * 120};
-        high.y = std::max(flags_[2].pos.y, guest.Ground({high.x, 250, high.z}, 0).y) + 35;
+        Vec3 high = centre_ + Vec3{back.x / length * 120, 0, back.z / length * 120};
+        high.y = std::max(centre_.y, guest.Ground({high.x, 250, high.z}, 0).y) + 35;
         overview_ = camera(kCameraStill, high);
         view_ = Make(kView, 1, [this, &me](BitWriter& w) { w.U(link.Ref(me.ghost), 10); }, [this](BitWriter& w, uint32_t m) {
             w.U(0, 3);
@@ -1144,7 +1607,7 @@ private:
     void WantGun(Player& p, double now) {
         Mind& m = p.mind;
         Body& b = *p.body;
-        if (m.car || m.flag < 0 || now < m.next_gun) return;
+        if (m.car || m.flag < 0 || now < m.next_gun || Carries(p)) return;
         m.next_gun = now + Random(1.5f, 2.5f);
         if (AtFlag(p)) return;  // it takes the flag first
         int manned = 0;
@@ -1307,7 +1770,7 @@ private:
             if (o.get() != &v && Boat(o->type) && o->team == v.team && !o->gone && (o->claimed >= 0 || BotsOut(*o))) return false;
         float reach = 1e9f;
         for (const Flag& f : flags_)
-            if (f.owner == v.team) reach = std::min(reach, (f.pos - l->foot).Flat());
+            if (f.owner == v.team && f.kind != Flag::kBanner) reach = std::min(reach, (f.pos - l->foot).Flat());
         return (l->foot - b.pos).Flat() < std::clamp(reach + 60, 150.f, 290.f);
     }
 
@@ -1327,7 +1790,7 @@ private:
         for (size_t i = 0; i < all.size(); i++)
             for (size_t f = 0; f < flags_.size(); f++) {
                 float walk = (flags_[f].pos - all[i].foot).Flat();
-                if (!open(i) || flags_[f].base || flags_[f].owner == p.team || walk > 140 || Occupied(all[i], v) || (Vec3{all[i].x, 0, all[i].z} - v.pos).Flat() < 40) continue;
+                if (!open(i) || flags_[f].base || flags_[f].carrier >= 0 || flags_[f].owner == p.team || walk > 140 || Occupied(all[i], v) || (Vec3{all[i].x, 0, all[i].z} - v.pos).Flat() < 40) continue;
                 if (float score = walk * Random(0.7f, 1.4f); score < best) best = score, v.landing = int(i), v.voyage_flag = int(f), v.ashore = true;
             }
         if (v.landing < 0) {
@@ -1343,7 +1806,7 @@ private:
                 if (home) {
                     score = 1e6f;
                     for (const Flag& f : flags_)
-                        if (f.owner == p.team) score = std::min(score, (f.pos - all[i].foot).Flat());
+                        if (f.owner == p.team && f.kind != Flag::kBanner) score = std::min(score, (f.pos - all[i].foot).Flat());
                     score += far * 0.5f;
                 } else if (prey) {
                     score = (at - prey->pos).Flat();
@@ -1478,7 +1941,7 @@ private:
         Vehicle& v = *p.body->vehicle;
         v.shunned_until = now + 45, v.landing = -1, v.pitch = v.roll = 0;
         GetOutBot(p, now);
-        if (int f = v.voyage_flag; f >= 0 && flags_[size_t(f)].owner != p.team) {
+        if (int f = v.voyage_flag; !ctf_ && f >= 0 && flags_[size_t(f)].owner != p.team) {
             Vec3 at;
             SpawnPlace(f, at);
             p.mind.flag = f, p.mind.goal = at, p.mind.flag_until = now + 180;
@@ -1502,6 +1965,15 @@ private:
     }
 
     // A bot with far to go takes an empty vehicle of its side close by.
+    // Capture the Flag: a boat is for going after the other side's flag, where it can land near that.
+    bool Errand(const Player& p) const {
+        const Flag& f = flags_[kBannerAt + size_t(p.team ^ 1)];
+        if (p.mind.flag != int(kBannerAt) + (p.team ^ 1) || f.carrier >= 0) return false;
+        for (const Landing& l : Landings(level_))
+            if ((l.foot - f.pos).Flat() < 140) return true;
+        return false;
+    }
+
     void WantVehicle(Player& p, double now) {
         Mind& m = p.mind;
         Body& b = *p.body;
@@ -1513,6 +1985,7 @@ private:
         for (auto& owned : vehicles_) {
             Vehicle& v = *owned;
             if (v.team != p.team || v.seats.empty() || v.seats[0].rider >= 0 || v.claimed >= 0 || now < v.shunned_until) continue;
+            if (ctf_ && Boat(v.type) && !Errand(p)) continue;
             bool air = Flyable(v);  // a helicopter standing near is always worth taking
             if (!air && ((Boat(v.type) ? AtFlag(p) : walk) || !Drivable(v))) continue;
             float d = (Beside(v) - b.pos).Flat();
@@ -1543,7 +2016,7 @@ private:
             bool near = m.target >= 0 && now - m.last_seen < 0.5 &&  // an enemy: a helicopter's gunner minds only one close by
                         ((!Aircraft(v.type) && !Boat(v.type)) || (players_[size_t(m.target)].body->pos - b.pos).Flat() < 30);
             bool pilot = Piloted(v, p.team);  // one at the controls, or on his way
-            bool off = !pilot || (Boat(v.type) && !Moored(v)) || v.health <= 0 || seat.rider >= 0 || !link.Known(seat.sim) || now > v.wait_until || near;
+            bool off = !pilot || Carries(p) || (Boat(v.type) && !Moored(v)) || v.health <= 0 || seat.rider >= 0 || !link.Known(seat.sim) || now > v.wait_until || near;
             if (off) {
                 if (seat.coming == p.slot) seat.coming = -1;
                 m.car = nullptr, m.car_seat = 0, m.next_car = now + 10;
@@ -1561,7 +2034,7 @@ private:
             return false;
         }
         bool air = Aircraft(v.type);
-        if (!(air ? Flyable(v) : Drivable(v)) || (Boat(v.type) && !Moored(v)) || v.seats[0].rider >= 0 ||
+        if (!(air ? Flyable(v) : Drivable(v)) || (Boat(v.type) && (Carries(p) || !Moored(v))) || v.seats[0].rider >= 0 ||
             (m.target >= 0 && now - m.last_seen < 0.5 && (!Boat(v.type) || (players_[size_t(m.target)].body->pos - b.pos).Flat() < 30))) {
             v.claimed = -1, m.car = nullptr, m.next_car = now + 10;
             if (m.flag >= 0) m.goal = flags_[size_t(m.flag)].pos, m.path.clear(), m.wants_path = true;
@@ -1626,7 +2099,7 @@ private:
             float nearest = air ? 130.f : boat ? 90.f : v.seats[0].rider >= 0 ? 25.f : 50.f;  // only from close by once the driver sits waiting
             for (Player& o : players_) {
                 if (!o.bot || !o.Alive() || o.team != driver.team || o.body->vehicle || !o.body->outside || o.mind.car) continue;
-                if ((o.mind.target >= 0 && now - o.mind.last_seen < 2) || (boat && AtFlag(o))) continue;
+                if ((o.mind.target >= 0 && now - o.mind.last_seen < 2) || (boat && AtFlag(o)) || Carries(o)) continue;
                 float d = (o.body->pos - Beside(v)).Flat();
                 if (boat && v.claimed >= 0) d = std::min(d, (o.body->pos - driver.body->pos).Flat());  // along with him, all the way there
                 if (d < nearest) nearest = d, best = &o;
@@ -1672,8 +2145,10 @@ private:
         for (const Seat& seat : v.seats)
             if (seat.rider >= 0 && seat.rider != p.slot && !players_[size_t(seat.rider)].body->seated && now < v.wait_until) waiting = true;
         if (m.flag < 0 || now > m.flag_until) {
+            int was = m.flag;
             ChooseFlag(p, now);
-            if (m.flag >= 0) m.car_best = (flags_[size_t(m.flag)].pos - v.pos).Flat(), m.car_stuck = 0;
+            if (m.flag >= 0) m.car_best = (flags_[size_t(m.flag)].pos - v.pos).Flat();
+            if (m.flag != was || !ctf_) m.car_stuck = 0;
         }
         while (m.at < m.path.size() && (m.path[m.at] - v.pos).Flat() < 5) m.at++;
         bool there = m.flag >= 0 && (flags_[size_t(m.flag)].pos - v.pos).Flat() < 28;
@@ -1746,7 +2221,8 @@ private:
         if (std::fabs(v.speed) > 0.05f && v.type != 0xC) {  // a land vehicle keeps out of the water
             Vec3 probe = v.pos + forward * (v.speed >= 0 ? 4.f : -4.f);
             Guest::Hit g = guest.Ray(probe + Vec3{0, 3, 0}, probe - Vec3{0, 8, 0}, 1 | 2);
-            if (!g.hit || g.at.y < nav.water + 0.2f) next = v.pos, v.speed = 0;
+            bool steep = v.speed > 0 && g.hit && g.at.y - (v.pos.y - v.rest) > 3.2f;  // no road: a hillside nobody gets down from
+            if (!g.hit || g.at.y < nav.water + 0.2f || steep) next = v.pos, v.speed = 0;
         }
         float left = m.flag >= 0 ? (flags_[size_t(m.flag)].pos - v.pos).Flat() : 0;
         if (left < m.car_best - 12) m.car_best = left, m.car_stuck = 0;  // real progress
@@ -2216,6 +2692,7 @@ private:
         Vehicle& v = *b.vehicle;
         v.seats[size_t(b.seat)].rider = -1;
         StillGun(v, b.seat);
+        if (b.seat > 0) p.mind.flag_until = 0;  // its way was from where it got in
         if (b.seat == 0 && !Aircraft(v.type)) v.speed = 0, v.vel = {};
         if (!v.parts.empty()) v.parts[0]->dirty |= 1;  // a last sample, still
         Vec3 side{std::cos(v.yaw), 0, -std::sin(v.yaw)}, back{-std::sin(v.yaw), 0, -std::cos(v.yaw)};
@@ -2428,7 +2905,12 @@ private:
 
     void MakeVehicles() {
         std::vector<std::pair<Vec3, int>> taken;  // where each stands, and its type
-        for (const VehicleSpot& s : VehicleSpots(level_)) {
+        int turn[2] = {};
+        for (VehicleSpot s : ctf_ ? CtfVehicles(level_) : VehicleSpots(level_)) {
+            if (ctf_ && s.x == 0 && s.z == 0) {  // near where its side starts, not round its flag
+                const Vec3& at = kCtf[level_][s.team].start[turn[s.team]++ % 3].pos;
+                s.x = at.x, s.z = at.z;
+            }
             auto it = vehicle_templ_.find(s.record);
             if (it == vehicle_templ_.end()) {
                 continue;
@@ -2453,7 +2935,7 @@ private:
             v->yaw = v->home_yaw = yaw;
             MakeVehicleGhost(*v);
         }
-        for (const GunSpot& s : GunSpots(level_)) {
+        for (const GunSpot& s : GunSpots(level_, ctf_)) {
             auto it = vehicle_templ_.find(s.record);
             if (it == vehicle_templ_.end()) continue;
             Guest::Hit h = guest.Ray({s.x, s.y + 1.5f, s.z}, {s.x, s.y - 3, s.z}, 1 | 2);
@@ -2471,7 +2953,13 @@ private:
     // Somewhere for a vehicle to stand: near its spot if it has one, else around its side's base on the side that
     // faces the middle of the map; facing the middle.
     bool FindRoom(int type, const VehicleSpot& s, const std::vector<std::pair<Vec3, int>>& taken, Vec3& at, float& yaw) {
-        const std::vector<FlagSpot>& flags = kLevels[level_].flags;
+        std::vector<FlagSpot> flags;
+        if (!ctf_) flags = kLevels[level_].flags;
+        else
+            for (int t = 0; t < 2; t++) {
+                flags.push_back({"", kCtf[level_][t].stand, t, true});
+                for (const FlagSpot& f : kCtf[level_][t].start) flags.push_back({f.name, f.pos, t, false});
+            }
         Vec3 base{}, middle{};
         int n = 0;
         for (const FlagSpot& f : flags) {
@@ -3119,7 +3607,7 @@ private:
             if (m & 4) w.U(0, 5);
             w.U(0, 2);
             w.B(m & 8);
-            if (m & 8) w.U(uint32_t(p.kills) & 255, 8), w.U(uint32_t(p.deaths) & 255, 8), w.U(0, 8);
+            if (m & 8) w.U(uint32_t(p.captures) & 255, 8), w.U(uint32_t(p.kills) & 255, 8), w.U(uint32_t(p.deaths) & 255, 8);
             w.U(0, 3);
         });
     }
@@ -3201,6 +3689,7 @@ private:
         double now = Now();
         p.body->health = 0, p.body->alive = false;
         p.body->vel = push * 250;
+        if (ctf_) Dropped(p, by);
         LeaveSeat(p);
         p.body->ghost->dirty = 2;
         possession_->dirty |= 1u << p.slot;
@@ -3208,7 +3697,7 @@ private:
         p.deaths++, p.ghost->dirty |= 8;
         p.respawn = now + (p.bot ? Random(6, 11) : 5);
         p.spawn_flag = -1;
-        tickets_[p.team] -= 1, teams_[p.team]->dirty |= 1;
+        if (!ctf_) tickets_[p.team] -= 1, teams_[p.team]->dirty |= 1;
         if (by) {
             by->kills++, by->score += 10, by->ghost->dirty |= 2 | 8;
             if (by->mind.target == p.slot) by->mind.target = -1;
@@ -3257,7 +3746,7 @@ private:
             int best = -1;
             float nearest = air ? 140.f : Boat(v.type) ? 110.f : 35.f;
             for (size_t i = 0; i < flags_.size(); i++)
-                if (float d = (flags_[i].pos - Beside(v)).Flat(); flags_[i].owner == team && d < nearest) nearest = d, best = int(i);
+                if (float d = (flags_[i].pos - Beside(v)).Flat(); flags_[i].Start() && flags_[i].owner == team && d < nearest) nearest = d, best = int(i);
             if (best >= 0) return best;
         }
         return -1;
@@ -3284,9 +3773,9 @@ private:
             }
             std::vector<int> mine;
             for (size_t i = 0; i < flags_.size(); i++)
-                if (flags_[i].owner == p.team) mine.push_back(int(i));
+                if (flags_[i].Start() && flags_[i].owner == p.team) mine.push_back(int(i));
             if (mine.empty()) continue;
-            if (mine.size() > 1 && Pick(4))  // mostly not all the way back at the base
+            if (!ctf_ && mine.size() > 1 && Pick(4))  // mostly not all the way back at the base
                 std::erase_if(mine, [this](int i) { return flags_[size_t(i)].base; });
             int flag = p.spawn_flag >= 0 && flags_[size_t(p.spawn_flag)].owner == p.team ? p.spawn_flag
                                                                                          : mine[size_t(Pick(int(mine.size())))];
@@ -3296,7 +3785,7 @@ private:
             Vec3 at;
             SpawnPlace(flag, at);
             p.wants_spawn = false;
-            Vec3 d = flags_[2].pos - at;
+            Vec3 d = centre_ - at;
             Spawn(p, at, std::atan2(-d.x, d.z));
             if (wanted >= 0) p.mind.next_car = now + 3;  // for that gun, not to take a vehicle of its own
             spawned++;
@@ -3697,7 +4186,7 @@ private:
                 } else if ((f.raised += step) >= 1) {
                     f.owner = lead, f.attacker = -1, f.raised = 1;
                     for (Player& p : players_)
-                        if (p.Alive() && p.team == lead && (p.body->pos - f.pos).Flat() < kFlagRadius) p.score += 20, p.ghost->dirty |= 2;
+                        if (p.Alive() && p.team == lead && (p.body->pos - f.pos).Flat() < kFlagRadius) p.score += 20, p.captures++, p.ghost->dirty |= 2 | 8;
                 }
             }
             if (owner == f.owner && attacker == f.attacker) continue;
@@ -3717,30 +4206,37 @@ private:
         }
         for (int t = 0; t < 2; t++)
             if (tickets_[t] <= 0 && !round_over_) {
-                tickets_[t] = 0, winner_ = t ^ 1;
-                round_over_ = Now() + 15;
-                LOGI("bots: round over, team %d wins", winner_);
-                Menu(kMenuRoundEnd);
+                tickets_[t] = 0;
+                EndRound(t ^ 1);
             }
+    }
+
+    void EndRound(int winner) {  // -1: a draw
+        winner_ = winner, round_over_ = Now() + 15;
+        LOGI("bots: round over, team %d wins", winner_);
+        Menu(kMenuRoundEnd);
     }
 
     // To another map: the client is sent back to its clock sync, which leaves its level, then loaded as on joining
     // (Control). Its objects go first, so the next level's start from nothing.
     void ChangeLevel(int next) {
         LOGI("bots: next map %s", kLevels[next].name);
-        level_ = next;
+        level_ = next, ctf_ = game::g_bots_mode == 1;
         running_ = false, changing_ = true, searching_ = -1, sea_for_ = -1;
         ride_ = kOnFoot, grant_ = false, release_ = false;
         link.DestroyAll();
         players_.clear(), flags_.clear(), corpses_.clear(), shells_.clear(), strikes_.clear(), vehicles_.clear(), trees_.clear();
-        root_ = possession_ = menu_ = camera_ = overview_ = view_ = nullptr, teams_[0] = teams_[1] = nullptr;
+        root_ = possession_ = menu_ = camera_ = overview_ = view_ = clock_ = carrying_ = nullptr, teams_[0] = teams_[1] = nullptr;
     }
 
     void NextRound() {
         LOGI("bots: next round");
         round_over_ = 0;
         for (int t = 0; t < 2; t++) tickets_[t] = kTickets, teams_[t]->dirty |= 1;
-        for (Flag& f : flags_) f.owner = f.home, f.attacker = -1, f.raised = f.owner >= 0, f.ghost->dirty |= 1, f.marker->dirty |= 1;
+        captures_[0] = captures_[1] = 0;
+        if (ctf_) NewCtfRound();
+        else
+            for (Flag& f : flags_) f.owner = f.home, f.attacker = -1, f.raised = f.owner >= 0, f.ghost->dirty |= 1, f.marker->dirty |= 1;
         for (Player& p : players_) {
             if (p.Alive()) {
                 LeaveSeat(p);
@@ -3748,7 +4244,7 @@ private:
                 corpses_.push_back({p.body, 0});
                 possession_->dirty |= 1u << p.slot;
             }
-            p.score = p.kills = p.deaths = 0, p.ghost->dirty |= 2 | 8;
+            p.score = p.kills = p.deaths = p.captures = 0, p.ghost->dirty |= 2 | 8;
             p.respawn = Now() + 2, p.spawn_flag = -1;
         }
         players_[0].wants_spawn = false;
@@ -3770,7 +4266,7 @@ private:
             int from = n[0] > n[1] + 1 ? 0 : n[1] > n[0] + 1 ? 1 : -1;
             if (from < 0) break;
             if (!p.bot || p.team != from) continue;
-            if (p.Alive()) Kill(p, nullptr, {}), tickets_[from] += 1;
+            if (p.Alive()) Kill(p, nullptr, {}), tickets_[from] += ctf_ ? 0.f : 1.f;
             p.team ^= 1;
             p.name = FreeName(p.team);  // a player's name is only sent with the player, so this is a new one
             link.Destroy(p.ghost);
@@ -3804,7 +4300,7 @@ private:
         if (round_over_) {
             if (now > round_over_) {
                 int next = NextLevel(level_);
-                if (next != level_) ChangeLevel(next);
+                if (next != level_ || (game::g_bots_mode == 1) != ctf_) ChangeLevel(next);
                 else NextRound();
             }
             return;
@@ -3818,7 +4314,8 @@ private:
         for (Player& p : players_)
             if (p.bot && p.Alive()) Think(p, now, dt);
         Shells(now, dt);
-        Flags(dt);
+        if (ctf_) Banners(now);
+        else Flags(dt);
         SeatPasses();
         static double next = 0;
         if (now > next) next = now + 5, Report();
@@ -3843,7 +4340,10 @@ private:
         int alive = 0, moving = 0;
         for (Player& p : players_) alive += p.Alive(), moving += p.Alive() && p.body->vel.Flat() > 0.5f;
         std::string flags;
-        for (Flag& f : flags_) flags += f.owner < 0 ? '-' : char('0' + f.owner);
+        for (Flag& f : flags_)
+            if (f.kind == Flag::kHold) flags += f.owner < 0 ? '-' : char('0' + f.owner);
+            else if (f.kind == Flag::kBanner) flags += f.carrier >= 0 ? 'c' : f.away ? 'd' : 'h';
+        if (ctf_) flags += " captures " + std::to_string(captures_[0]) + " " + std::to_string(captures_[1]);
         for (Player& p : players_)
             if (p.bot && p.Alive() && p.mind.stuck_since > 0)
                 LOGI("bots:   %s stands at %.1f %.1f %.1f: flag %d goal %.1f away, path %u of %u, wants %d, stuck %d, target %d, hold %.1f", p.name.c_str(),
@@ -3922,9 +4422,54 @@ private:
                  p.mind.flag >= 0 ? flags_[size_t(p.mind.flag)].name.c_str() : "-", unsigned(nav.path.size()),
                  nav.reached ? "reached" : "not reached");
         if (!nav.reached) p.mind.flag_until = Now() + 20;
+        if (Vehicle* v = driving ? p.body->vehicle : nullptr; v && !nav.reached && nav.path.size() < 4 && Now() >= v->reverse_until)
+            v->shunned_until = Now() + ((v->pos - v->taken_from).Flat() < 20 ? 300 : 120), p.mind.car_stuck = 9;  // wedged, or as near as it gets
+        else if (!nav.reached && !driving && p.mind.car && p.mind.car_seat == 0 && !Fixed(p.mind.car->type) &&
+                 (nav.path.back() - Beside(*p.mind.car)).Flat() > Within(*p.mind.car))
+            p.mind.car->shunned_until = Now() + 120, p.mind.car_until = 0;  // out of reach: something else, then
+        if (nav.reached) p.mind.boxed = 0;
+        else if (nav.path.size() < 2 && !p.body->vehicle && !Restart(p)) Scramble(p);
+    }
+
+    // Boxed in for good: begun again from one of its side's places, unless the player is near enough to see it happen.
+    bool Restart(Player& p) {
+        if (++p.mind.boxed < 6) return false;
+        for (const Player& o : players_)
+            if (!o.bot && o.Alive() && (o.body->pos - p.body->pos).Flat() < 90) return false;
+        std::vector<int> mine;
+        for (size_t i = 0; i < flags_.size(); i++)
+            if (flags_[i].Start() && flags_[i].owner == p.team) mine.push_back(int(i));
+        if (mine.empty()) return false;
+        if (Carries(p)) Dropped(p, nullptr);
+        SpawnPlace(mine[size_t(Pick(int(mine.size())))], p.body->pos);
+        p.body->vel = {}, p.body->ghost->dirty |= 4;
+        p.mind.boxed = 0;
+        ChooseFlag(p, Now());
+        return true;
+    }
+    // Boxed in: where a vehicle was left on a slope too steep to walk, or in the shallows, no search gets anywhere. A
+    // few steps down the slope, or up out of the water, and it looks again.
+    void Scramble(Player& p) {
+        Body& b = *p.body;
+        bool wet = b.pos.y < nav.water - 0.3f;
+        float best = 1e9f;
+        Vec3 to;
+        for (int i = 0; i < 12; i++) {
+            float a = float(i) * 0.5235988f + Random(0, 0.5f), far = Random(2, 4);
+            Vec3 at = b.pos + Vec3{std::sin(a), 0, std::cos(a)} * far;
+            Guest::Hit h = guest.Ray(at + Vec3{0, 3, 0}, at - Vec3{0, 9, 0}, 1 | 2);
+            if (!h.hit || h.at.y < std::min(b.pos.y, nav.water - 0.6f)) continue;
+            Vec3 wall;
+            if (nav.ray(b.pos + Vec3{0, 0.9f, 0}, h.at + Vec3{0, 1.2f, 0}, wall)) continue;
+            if (float score = (wet ? -h.at.y : h.at.y) + Random(0, 0.8f); score < best) best = score, to = h.at;
+        }
+        if (best > 1e8f) return;
+        p.mind.path = {b.pos, to}, p.mind.at = 1;
+        p.mind.flag_until = Now() + 1;
     }
 
     void ChooseFlag(Player& p, double now) {
+        if (ctf_) return ChooseCtf(p, now);
         float best = 1e9f;
         int choice = -1;
         for (size_t i = 0; i < flags_.size(); i++) {
@@ -3976,7 +4521,7 @@ private:
             if (flat > range || (o.body->vehicle && Aircraft(o.body->vehicle->type) && flat > 90)) continue;  // a rifle is no use at a helicopter far off
             float off = std::fabs(Turn(std::atan2(-d.x, d.z) - b.yaw));
             if (off > 1.1f && flat > 12 && now - m.alarmed > 2 && !big) continue;
-            float value = flat * (o.slot == m.target ? 0.6f : 1.f);
+            float value = flat * (o.slot == m.target ? 0.6f : 1.f) * (Carries(o) ? 0.5f : 1.f);
             if (value < best && Sees(p, o)) best = value, found = o.slot;
         }
         if (found >= 0) {
@@ -3993,6 +4538,10 @@ private:
         float settle = std::exp(-float(now - m.seen_since) / 1.2f), off = GunOf(p).spread + 0.035f * settle;
         std::normal_distribution<float> n(0, off);
         m.error_yaw = n(random_), m.error_pitch = n(random_) * 0.7f;
+        if (ctf_ && m.target >= 0) {  // where all is running, someone running past is not so easily hit
+            const Body* b = players_[size_t(m.target)].body.get();
+            if (b && !b->vehicle) m.error_yaw += std::normal_distribution<float>(0, 0.008f * std::min(7.f, b->vel.Flat()))(random_);
+        }
     }
 
     bool Walk(Player& p, Vec3 wish, float dt) {
@@ -4043,10 +4592,14 @@ private:
             return;
         }
         if (!b.outside) return;  // getting out
-        if (m.flag < 0 || now > m.flag_until) ChooseFlag(p, now);
+        if (m.flag < 0 || (now > m.flag_until && !(ctf_ && m.car))) ChooseFlag(p, now);
         WantVehicle(p, now);
         WantGun(p, now);
         if (m.car && !Reach(p, now)) return;
+        if (ctf_ && m.flag >= 0 && !m.wants_path && m.at >= m.path.size() && (Carries(p) || flags_[size_t(m.flag)].kind == Flag::kBanner)) {
+            Vec3 at = flags_[size_t(m.flag)].pos;  // a path ends near its goal, a flag has to be touched
+            if (float d = (at - b.pos).Flat(); d > 1 && d < 9 && nav.Line(b.pos, at)) m.path = {b.pos, at}, m.at = 1;
+        }
         if (m.flag >= 0 && !m.wants_path && m.at >= m.path.size()) {  // there: hold it until it is ours and quiet
             const Flag& f = flags_[size_t(m.flag)];
             if ((b.pos - f.pos).Flat() > kFlagRadius) m.flag_until = std::min(m.flag_until, now + 2);
@@ -4059,7 +4612,8 @@ private:
         // along the path
         Vec3 wish;
         while (m.at < m.path.size() && (m.path[m.at] - b.pos).Flat() < 0.9f) m.at++;
-        float pace = fighting ? 2.8f : 6.2f;
+        bool runs = ctf_ && (Carries(p) || (m.flag >= 0 && flags_[size_t(m.flag)].kind == Flag::kBanner));  // for a flag, or with one
+        float pace = fighting ? runs ? 4.8f : 2.8f : 6.2f;
         float far = enemy ? (enemy->body->pos - b.pos).Flat() : 0;
         if (m.at < m.path.size()) {
             if (Pick(6) == 0)  // straight on where that works
@@ -4071,7 +4625,7 @@ private:
             Vec3 d = m.path[m.at] - b.pos;
             wish = Vec3{d.x, 0, d.z} * (pace / std::max(0.1f, d.Flat()));
         }
-        bool still = fighting && now - m.seen_since < 8 && far > 25 && (gun.burst == 1 || gun.burst >= 10);
+        bool still = fighting && !runs && now - m.seen_since < 8 && far > 25 && (gun.burst == 1 || gun.burst >= 10);
         if (fighting && (m.at >= m.path.size() || still)) {
             if (now > m.next_strafe) m.strafe = float(Pick(3) - 1), m.next_strafe = now + Random(0.6f, 1.8f);
             Vec3 d = enemy->body->pos - b.pos;
@@ -4163,6 +4717,11 @@ private:
     size_t next_search_ = 0;
     std::shared_ptr<Body> searched_;
     std::mt19937 random_{std::random_device{}()};
+    bool ctf_ = false;  // Capture the Flag, else Conquest
+    int captures_[2] = {};
+    double round_ends_ = 0, clock_at_ = 0;
+    Vec3 centre_;  // of the ground fought over
+    Ghost *clock_ = nullptr, *carrying_ = nullptr;
 };
 
 Match* match = nullptr;
@@ -4340,4 +4899,11 @@ X86_EXTERN_FUNC(__imp__sub_001E8D80);
 X86_FUNC(sub_001E8D80) {
     if (match) match->ExactAim(ctx.eax, ctx.esi);
     __imp__sub_001E8D80(ctx, base);
+}
+
+// The number of a side's score by its flag: it flashes from 20 down, a warning about tickets. Captures stay below that.
+X86_EXTERN_FUNC(__imp__sub_000A1715);
+X86_FUNC(sub_000A1715) {
+    if (match && match->Ctf()) W32(R32(ctx.esp + 4) + 0xC8, 0);
+    __imp__sub_000A1715(ctx, base);
 }

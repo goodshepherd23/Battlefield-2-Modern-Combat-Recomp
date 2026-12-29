@@ -96,6 +96,7 @@ void Nav::Begin(const Vec3& from, const Vec3& to) {
     open_.push_back({Guess(from), key});
     best_ = key, best_distance_ = (from - to).Flat();
     searching_wide_ = wide, start_ = from;
+    most_ = std::min(kMaxNodes, 4000 + size_t(best_distance_) * 250);  // near things out of reach are given up soon
     busy_ = true;
 }
 
@@ -109,7 +110,7 @@ bool Nav::Run(double seconds) {
     using clock = std::chrono::steady_clock;
     auto end = clock::now() + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(seconds));
     while (busy_) {
-        if (open_.empty() || nodes_.size() > kMaxNodes) {
+        if (open_.empty() || nodes_.size() > most_) {
             Finish(best_);
             break;
         }
@@ -151,6 +152,7 @@ bool Nav::Run(double seconds) {
             }
             if (searching_wide_ > 0) {  // not kept with the cell: that is a soldier's
                 Vec3 d = to - pos, at;
+                if (std::fabs(d.y) > 0.8f * d.Flat()) continue;  // a hillside is no road
                 Vec3 side = Vec3{-d.z, 0, d.x} * (searching_wide_ / std::max(0.01f, d.Flat())), up{0, 1.1f, 0}, high{0, 2.1f, 0};
                 rays += 4;
                 if (ray(pos + side + up, to + side + up, at) || ray(pos - side + up, to - side + up, at)) continue;
