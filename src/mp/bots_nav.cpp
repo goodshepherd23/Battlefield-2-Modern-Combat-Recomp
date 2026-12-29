@@ -54,12 +54,45 @@ bool Nav::Line(const Vec3& from, const Vec3& to) {
     return std::fabs(at.y - to.y) < 1.5f;
 }
 
+// One straight stretch of water a boat fits through: deep enough at its end, nothing in the way at the hull or above it.
+bool Nav::Sail(const Vec3& from, const Vec3& to) {
+    Vec3 at, d = to - from;
+    rays++;
+    if (!solid({to.x, water + 2.4f, to.z}, {to.x, water - 150, to.z}, at) || at.y > water - 1.1f) return false;  // no bottom: off the map
+    Vec3 side = Vec3{-d.z, 0, d.x} * (searching_wide_ / std::max(0.01f, d.Flat()));
+    for (float s : {0.f, 1.f, -1.f})
+        for (float h : {-0.8f, 0.5f, 1.8f}) {
+            rays++;
+            if (solid(from + side * s + Vec3{0, h, 0}, to + side * s + Vec3{0, h, 0}, at)) return false;
+        }
+    return true;
+}
+
+void Nav::Sea(uint32_t key, const Vec3& pos, float g) {
+    int cx = int(std::floor(pos.x / kSea)), cz = int(std::floor(pos.z / kSea));
+    for (const auto& dir : kDir) {
+        int x = cx + dir[0], z = cz + dir[1];
+        if (x < 0 || z < 0) continue;
+        Vec3 to{(float(x) + 0.5f) * kSea, water, (float(z) + 0.5f) * kSea};
+        uint32_t k = SeaKey(x, z);
+        float cost = g + (to - pos).Length();
+        if (auto it = nodes_.find(k); it != nodes_.end() && (it->second.closed || it->second.g <= cost)) continue;
+        if (taken(to) || !Sail(pos, to)) continue;
+        nodes_[k] = {to, cost, key, false};
+        open_.push_back({cost + Guess(to), k});
+        std::push_heap(open_.begin(), open_.end());
+    }
+}
+
 void Nav::Begin(const Vec3& from, const Vec3& to) {
     nodes_.clear(), open_.clear(), path.clear();
     goal_ = to;
     reached = false;
-    uint32_t key = Key(from);
-    nodes_[key] = {from, 0, 0, false};
+    sea_ = afloat;
+    Vec3 start = from;
+    if (sea_) goal_.y = start.y = water;
+    uint32_t key = sea_ ? SeaKey(int(std::floor(from.x / kSea)), int(std::floor(from.z / kSea))) : Key(from);
+    nodes_[key] = {start, 0, 0, false};
     open_.push_back({Guess(from), key});
     best_ = key, best_distance_ = (from - to).Flat();
     searching_wide_ = wide, start_ = from;
@@ -89,10 +122,15 @@ bool Nav::Run(double seconds) {
         Vec3 pos = n.pos;
         float g = n.g, left = (pos - goal_).Flat();
         if (left + std::fabs(pos.y - goal_.y) < best_distance_) best_ = key, best_distance_ = left + std::fabs(pos.y - goal_.y);
-        if (left < kCell * 1.5f && std::fabs(pos.y - goal_.y) < 2.5f) {
+        if (left < (sea_ ? kSea : kCell) * 1.5f && std::fabs(pos.y - goal_.y) < 2.5f) {
             reached = true;
             Finish(key);
             break;
+        }
+        if (sea_) {
+            Sea(key, pos, g);
+            if (clock::now() > end) return !busy_;
+            continue;
         }
         // A cell's steps start from its centre, or from the place in it the search came in at when that has no ground.
         Cell& cell = cells_[key];

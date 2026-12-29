@@ -228,12 +228,14 @@ count from the next match. With 0 bots there is no match, and you get the game's
   and shoot their own guns from open seats like the back of a Humvee. Bots also fly their side's
   helicopters: they take off, fly over the flags and make rocket runs on the enemy. Other bots climb in as gunners
   and passengers before take-off: gunners turn the door guns and chin guns on the enemy as it flies, and passengers
-  shoot their rifles out of the open doors. You can fly one yourself, rockets
+  shoot their rifles out of the open doors. Bots take boats too, with a gunner when one is near: on Dammage and Honor
+  they cross the river to land by a flag, and on Special Op and The Black Gold, where every flag is far inland, they
+  patrol the coast. You can fly a helicopter yourself, rockets
   included. You can't take the gun of a vehicle a bot is driving, but you can ride in its open seats. Vehicles take damage from bullets and blasts, burn out, and come back at their base a little later. One
   left empty far from its base goes back there too, and a helicopter with no pilot comes down.
 - **Leaving:** press Start (Esc), choose **Exit game** and then **Yes**. You're back at the game's main menu.
 
-**What's missing:** bots don't take boats, and the fixed guns aren't there. There's no Capture the Flag and no playing with other people, and your score isn't kept. The game was only ever
+**What's missing:** the fixed guns aren't there. There's no Capture the Flag and no playing with other people, and your score isn't kept. The game was only ever
 the player's half of multiplayer, so the server and the bots are new, written for this port. The level files don't say
 where the flags were, so each map's five flags were placed by hand at its landmarks, using the game's own names for
 them where there is one. The port also picks where each vehicle parks. How hard weapons hit, how much a vehicle takes

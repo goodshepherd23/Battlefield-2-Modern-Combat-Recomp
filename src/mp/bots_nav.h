@@ -17,7 +17,11 @@ public:
     float water = -1000;
     float wide = 0;  // a vehicle's half width, for the search begun next: steps need that much room on either side
 
-    static constexpr float kCell = 2.5f;
+    std::function<bool(const Vec3& from, const Vec3& to, Vec3& at)> solid;  // the same, only the land and what is built on it
+    std::function<bool(const Vec3& at)> taken;  // where another boat lies
+    bool afloat = false;  // the search begun next is a boat's: over deep, open water, `wide` to either side of its middle
+
+    static constexpr float kCell = 2.5f, kSea = 5;
 
     void Clear() { cells_.clear(), open_.clear(), nodes_.clear(), busy_ = false; }
 
@@ -53,6 +57,9 @@ private:
         bool operator<(const Open& o) const { return f > o.f; }
     };
     static uint32_t Key(const Vec3& p);
+    static uint32_t SeaKey(int x, int z) { return uint32_t(x & 1023) | uint32_t(z & 1023) << 10 | 1u << 31; }
+    bool Sail(const Vec3& from, const Vec3& to);
+    void Sea(uint32_t key, const Vec3& pos, float g);
     float Guess(const Vec3& p) const { return (p - goal_).Flat() * 1.15f; }
     bool Ground(Vec3& p, float up, float down);
     void Finish(uint32_t key);
@@ -65,6 +72,7 @@ private:
     float best_distance_ = 0;
     bool busy_ = false;
     float searching_wide_ = 0;
+    bool sea_ = false;
     Vec3 start_;
 };
 

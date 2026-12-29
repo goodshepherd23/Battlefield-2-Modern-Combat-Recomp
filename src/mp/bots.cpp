@@ -377,7 +377,7 @@ std::span<const VehicleSpot> VehicleSpots(int level) {
     static const VehicleSpot kDammage[] = {
         {"Gamplay_CH_BMD3", 0}, {"CH_FAV_Vehicle", 0}, {"CH_FAV_Vehicle", 0}, {"Gameplay_AC_Pickup", 0},
         {"Gameplay_USA_LAV_TEM", 1, 567.9f, 486.9f}, {"US_Humvee_Vehicle", 1}, {"US_Humvee_Vehicle", 1},
-        {"Gameplay_Stinger_Vehicle", 1}, {"Gameplay_Stinger_Vehicle", 1},
+        {"Gameplay_Stinger_Vehicle", 1, 441, 561}, {"Gameplay_Stinger_Vehicle", 1, 639, 707},
     };
     static const VehicleSpot kHarborEdge[] = {
         {"Gameplay_CH_T98", 0}, {"Gamplay_CH_BMD3", 0}, {"CH_FAV_Vehicle", 0}, {"CH_FAV_Vehicle", 0},
@@ -385,9 +385,9 @@ std::span<const VehicleSpot> VehicleSpots(int level) {
     };
     static const VehicleSpot kHonor[] = {
         {"Gamplay_CH_BMD3", 0, 658.1f, 183.9f}, {"CH_FAV_Vehicle", 0, 654.5f, 191.2f}, {"CH_FAV_Vehicle", 0},
-        {"Gameplay_PBL", 0},
+        {"Gameplay_PBL", 0, 517, 415},
         {"US_Littlebird_Vehicle", 1, 215.0f, 700.0f}, {"US_Humvee_Vehicle", 1, 284.2f, 740.7f}, {"US_Humvee_Vehicle", 1},
-        {"Gameplay_Stinger_Vehicle", 1},
+        {"Gameplay_Stinger_Vehicle", 1, 379, 523},
     };
     static const VehicleSpot kLittleBigEye[] = {
         {"Gamplay_CH_BMD3", 0}, {"CH_FAV_Vehicle", 0}, {"CH_FAV_Vehicle", 0},
@@ -411,12 +411,12 @@ std::span<const VehicleSpot> VehicleSpots(int level) {
     static const VehicleSpot kSpecialOp[] = {
         {"Gameplay_CH_WZ_9", 0}, {"CH_FAV_Vehicle", 0}, {"CH_FAV_Vehicle", 0},
         {"US_Blackhawk", 1}, {"US_Littlebird_Vehicle", 1}, {"US_Humvee_Vehicle", 1}, {"US_Humvee_Vehicle", 1},
-        {"Gameplay_Stinger_Vehicle", 1}, {"Gameplay_Stinger_Vehicle", 1},
+        {"Gameplay_Stinger_Vehicle", 1, 435, 639}, {"Gameplay_Stinger_Vehicle", 1, 471, 683},
     };
     static const VehicleSpot kTheBlackGold[] = {
-        {"Gameplay_AC_Hind", 0}, {"Gameplay_PBL", 0}, {"Gameplay_PBL", 0},
+        {"Gameplay_AC_Hind", 0}, {"Gameplay_PBL", 0, 915, 439}, {"Gameplay_PBL", 0, 957, 435},
         {"US_Blackhawk", 1, 745.3f, 266.3f}, {"US_Littlebird_Vehicle", 1, 762.1f, 277.0f},
-        {"Gameplay_Stinger_Vehicle", 1}, {"Gameplay_Stinger_Vehicle", 1},
+        {"Gameplay_Stinger_Vehicle", 1, 753, 379}, {"Gameplay_Stinger_Vehicle", 1, 639, 311},
     };
     static const VehicleSpot kTheNest[] = {
         {"Gameplay_AC_Hind", 0}, {"Gameplay_BMP2", 0}, {"Gamplay_AC_Shilka", 0}, {"Gameplay_AC_Otokar", 0},
@@ -437,6 +437,39 @@ std::span<const VehicleSpot> VehicleSpots(int level) {
     case 10: return kSpecialOp;
     case 11: return kTheBlackGold;
     case 12: return kTheNest;
+    default: return {};
+    }
+}
+
+// Where a boat can lie close to a shore that can be walked to from the flags: the place to stand, the boat's middle and
+// its heading. Found from the level's terrain and buildings.
+struct Landing {
+    Vec3 foot;
+    float x, z, yaw;
+};
+std::span<const Landing> Landings(int level) {
+    static const Landing kDammage[] = {
+        {{445.5f, 3.12f, 563.5f}, 441, 561, 2.7f}, {{643.5f, 0.48f, 704.5f}, 639, 707, 0.4f}, {{348.5f, 0, 679.5f}, 349, 671, 1.6f},
+        {{416.5f, 0.26f, 701.5f}, 421, 699, 0},    {{149.5f, 0, 665.5f}, 147, 659, 2.0f},
+    };
+    static const Landing kHonor[] = {
+        {{379.5f, 0.85f, 527.5f}, 379, 523, 2.0f},   {{432.5f, -0.16f, 533.5f}, 435, 529, 1.2f}, {{593.5f, 0.28f, 549.5f}, 593, 543, 1.6f},
+        {{545.5f, -0.25f, 555.5f}, 543, 549, 1.6f},  {{519.5f, -0.34f, 410.5f}, 517, 415, 1.2f}, {{581.5f, -0.45f, 434.5f}, 579, 439, 1.2f},
+        {{454.5f, 0.38f, 358.5f}, 457, 363, 1.6f},
+    };
+    static const Landing kSpecialOp[] = {
+        {{433.5f, -0.13f, 634.5f}, 435, 639, 1.6f}, {{471.5f, -0.26f, 676.5f}, 471, 683, 1.6f}, {{516.5f, -0.95f, 666.5f}, 517, 673, 1.6f},
+        {{332.5f, -1, 646.5f}, 333, 653, 2.0f},     {{574.5f, -1, 654.5f}, 579, 661, 1.6f},
+    };
+    static const Landing kTheBlackGold[] = {
+        {{759.5f, 0.53f, 376.5f}, 753, 379, 0.4f}, {{641.5f, 0.48f, 306.5f}, 639, 311, 1.2f}, {{839.5f, 0.76f, 410.5f}, 835, 415, 0.8f},
+        {{912.5f, 0.38f, 434.5f}, 915, 439, 1.6f}, {{957.5f, 1.01f, 428.5f}, 957, 435, 1.6f}, {{604.5f, 0.28f, 280.5f}, 605, 287, 1.6f},
+    };
+    switch (level) {
+    case 3: return kDammage;
+    case 5: return kHonor;
+    case 10: return kSpecialOp;
+    case 11: return kTheBlackGold;
     default: return {};
     }
 }
@@ -505,6 +538,14 @@ struct Vehicle {
     double prey_was_at = 0;
     Vec3 run_to;           // after a pass over its prey: out to here before it turns back
     double run_until = 0;
+    // a boat's voyage
+    int landing = -1;         // the landing it is making for
+    int voyage_flag = -1;     // the flag its crew goes ashore there for
+    bool ashore = false;      // they get out there; else it only passes by
+    uint32_t cut_off = 0;     // landings it found no way to, by bit
+    double patrol_until = 0;  // 0: not on patrol yet
+    double sailing_since = 0;  // when the bot at the wheel took it
+    double leg_until = 0;     // when it gives up on this landing
     int shots = 0;        // rounds the driver's gun has fired: the client replays the difference
     bool human = false;   // the player has driven it: its gun's count is the client's
     int burst = 0;
@@ -546,7 +587,7 @@ class Match {
 public:
     Guest guest;
     Link link;
-    Nav nav;
+    Nav nav, sea;  // on foot and on wheels; by boat
     uint16_t port = 0;
     bool over = false;  // the player has left
     int menu_kit = -1;  // the kit last picked in the kit menu
@@ -561,6 +602,11 @@ public:
             running_ = false;
         };
         link.on_control = [this](int v) { Control(v); };
+        sea.solid = [this](const Vec3& a, const Vec3& b, Vec3& at) {
+            Guest::Hit h = guest.Ray(a, b, 1 | 2);
+            if (h.hit) at = h.at;
+            return h.hit;
+        };
         link.write_moves = [this](BitWriter& w) { WriteMoves(w); };
         nav.ray = [this](const Vec3& a, const Vec3& b, Vec3& at) {
             Guest::Hit h = guest.Ray(a, b, Guest::kAll & ~Guest::kSoldiers);
@@ -792,7 +838,7 @@ private:
         nav.water = RF(R32(guest.World() + 8) + 0x28);
         LOGI("bots: %u kits, water at %.1f", unsigned(kits_.size()), nav.water);
         players_.clear(), flags_.clear(), corpses_.clear(), shells_.clear(), strikes_.clear(), vehicles_.clear(), trees_.clear();
-        round_over_ = 0, searching_ = -1, bullet_ = 0, searched_.reset();
+        round_over_ = 0, searching_ = -1, sea_for_ = -1, bullet_ = 0, searched_.reset();
         tickets_[0] = tickets_[1] = kTickets;
         root_ = Make(kWorldRoot, 0, [](BitWriter& w) { w.U(0, 10), w.B(false); }, nullptr);
         Make(kLevelSettings, 0, [](BitWriter& w) { w.U(0, 8); }, [](BitWriter& w, uint32_t) { w.U(0, 4); });
@@ -948,6 +994,7 @@ private:
         case 4: return 8.5f;   // tank
         case 5: case 6: return 15;  // 4x4, wheeled APC
         case 8: return 16;     // car
+        case 0xC: return 14;   // boat
         default: return 0;     // not one a bot drives
         }
     }
@@ -956,6 +1003,234 @@ private:
                std::none_of(v.seats.begin(), v.seats.end(), [this](const Seat& s) {  // the player at its gun has all of it
                    return s.rider >= 0 && !s.open && !players_[size_t(s.rider)].bot;
                });
+    }
+
+    // ---- boats
+    static bool Boat(int type) { return type == 0xC; }
+    // the landing a boat lies at, null when it is out on the water
+    const Landing* Moored(const Vehicle& v) const {
+        const Landing* best = nullptr;
+        float nearest = 9;
+        for (const Landing& l : Landings(level_))
+            if (float d = (Vec3{l.x, 0, l.z} - v.pos).Flat(); d < nearest) nearest = d, best = &l;
+        return best;
+    }
+    // where to stand to get into a vehicle, and how near is near enough
+    Vec3 Beside(const Vehicle& v) const {
+        const Landing* l = Boat(v.type) ? Moored(v) : nullptr;
+        return l ? l->foot : v.pos;
+    }
+    static float Within(const Vehicle& v) { return Aircraft(v.type) ? 7.f : Boat(v.type) ? 5.f : 4.5f; }
+    bool BotsOut(const Vehicle& v) const {  // bots aboard, and not as the player's crew
+        if (!v.seats.empty() && v.seats[0].rider >= 0) return players_[size_t(v.seats[0].rider)].bot;
+        return !Empty(v) && std::any_of(v.seats.begin(), v.seats.end(), [this](const Seat& s) { return s.rider >= 0 && players_[size_t(s.rider)].bot; });
+    }
+    bool AtFlag(const Player& p) const {  // taking the flag it came for, or holding it against someone
+        if (p.mind.flag < 0) return false;
+        const Flag& f = flags_[size_t(p.mind.flag)];
+        return (f.pos - p.body->pos).Flat() < 40 && (f.owner != p.team || f.attacker >= 0);
+    }
+    // A boat for a bot: it lies at a landing, no other of the side's boats is out with bots, and the landing is no farther
+    // than from the side's nearest flag to it.
+    bool Sailable(const Vehicle& v, const Body& b) const {
+        const Landing* l = Drivable(v) ? Moored(v) : nullptr;
+        if (!l) return false;
+        for (const auto& o : vehicles_)
+            if (o.get() != &v && Boat(o->type) && o->team == v.team && !o->gone && (o->claimed >= 0 || BotsOut(*o))) return false;
+        float reach = 1e9f;
+        for (const Flag& f : flags_)
+            if (f.owner == v.team) reach = std::min(reach, (f.pos - l->foot).Flat());
+        return (l->foot - b.pos).Flat() < std::clamp(reach + 60, 150.f, 290.f);
+    }
+
+    bool Occupied(const Landing& l, const Vehicle& but) const {  // another boat lies there
+        return std::any_of(vehicles_.begin(), vehicles_.end(), [&](const auto& o) {
+            return o.get() != &but && Boat(o->type) && !o->gone && std::fabs(o->speed) < 1 && (o->pos - Vec3{l.x, 0, l.z}).Flat() < 14;
+        });
+    }
+
+    // Where to next: a landing near a flag to take, to go ashore there; if there is none, past the landings for a while,
+    // toward the other side's boats if any are out; then back to a shore of its own.
+    void Voyage(Player& p, Vehicle& v, double now) {
+        std::span<const Landing> all = Landings(level_);
+        v.landing = -1, v.voyage_flag = -1, v.ashore = false;
+        float best = 1e9f;
+        auto open = [&](size_t i) { return !(v.cut_off >> i & 1); };
+        for (size_t i = 0; i < all.size(); i++)
+            for (size_t f = 0; f < flags_.size(); f++) {
+                float walk = (flags_[f].pos - all[i].foot).Flat();
+                if (!open(i) || flags_[f].base || flags_[f].owner == p.team || walk > 140 || Occupied(all[i], v) || (Vec3{all[i].x, 0, all[i].z} - v.pos).Flat() < 40) continue;
+                if (float score = walk * Random(0.7f, 1.4f); score < best) best = score, v.landing = int(i), v.voyage_flag = int(f), v.ashore = true;
+            }
+        if (v.landing < 0) {
+            if (!v.patrol_until) v.patrol_until = now + 90;
+            bool home = now > v.patrol_until;
+            const Vehicle* prey = nullptr;
+            for (const auto& o : vehicles_)
+                if (Boat(o->type) && !o->gone && o->health > 0 && !Empty(*o) && SideOf(*o) != p.team) prey = o.get();
+            for (size_t i = 0; i < all.size(); i++) {
+                Vec3 at{all[i].x, 0, all[i].z};
+                float far = (at - v.pos).Flat(), score = Random(0, 100);
+                if (!open(i) || (home ? Occupied(all[i], v) : far < 60)) continue;
+                if (home) {
+                    score = 1e6f;
+                    for (const Flag& f : flags_)
+                        if (f.owner == p.team) score = std::min(score, (f.pos - all[i].foot).Flat());
+                    score += far * 0.5f;
+                } else if (prey) {
+                    score = (at - prey->pos).Flat();
+                }
+                if (score < best) best = score, v.landing = int(i), v.ashore = home;
+            }
+        }
+        if (v.landing < 0) {  // no way to any: try them all again
+            v.cut_off = 0;
+            return;
+        }
+        v.leg_until = now + 25 + (Vec3{all[size_t(v.landing)].x, 0, all[size_t(v.landing)].z} - v.pos).Flat() / 3;
+        MakeFor(p, all[size_t(v.landing)]);
+    }
+    static void NewVoyage(Vehicle& v, double now) {
+        v.landing = v.voyage_flag = -1, v.ashore = false, v.cut_off = 0;
+        v.sailing_since = now, v.patrol_until = v.stuck_since = v.reverse_until = 0;
+    }
+    // toward a landing, by a way still to be found
+    static void MakeFor(Player& p, const Landing& l) {
+        p.mind.goal = {l.x, 0, l.z}, p.mind.path.clear(), p.mind.at = 0, p.mind.wants_path = true;
+    }
+
+    // A bot at a boat's wheel: along its way over the water, the hull kept off the shore, the piers and other boats.
+    void Sail(Player& p, double now, float dt) {
+        Mind& m = p.mind;
+        Body& b = *p.body;
+        Vehicle& v = *b.vehicle;
+        if (!b.seated || v.health <= 0) return;
+        bool waiting = false, busy = false;  // crew on its way; a gunner with someone to shoot at
+        for (const Seat& seat : v.seats) {
+            if (seat.coming >= 0 && now < v.wait_until) waiting = true;
+            if (seat.rider >= 0 && seat.rider != p.slot && !players_[size_t(seat.rider)].body->seated && now < v.wait_until) waiting = true;
+            if (seat.rider >= 0 && seat.gun && seat.target >= 0) busy = true;
+        }
+        if (GunFree(v) && now < v.taken_at + kCrewWait && (v.pos - v.taken_from).Flat() < 5) {
+            waiting = true;
+            if (now > m.next_car) Recruit(p, v, now), m.next_car = now + 1;
+        }
+        std::span<const Landing> all = Landings(level_);
+        if (v.landing >= 0 && v.ashore && Occupied(all[size_t(v.landing)], v)) v.landing = -1;  // taken meanwhile
+        if (v.landing >= 0 && now > v.leg_until) v.cut_off |= 1u << v.landing, v.landing = -1;
+        if (v.landing < 0 && !waiting) Voyage(p, v, now);
+        const Landing* to = v.landing >= 0 ? &all[size_t(v.landing)] : nullptr;
+        float left = to ? (Vec3{to->x, 0, to->z} - v.pos).Flat() : 1e9f;
+        if (to && left < (v.ashore ? 5.f : 20.f)) {
+            if (!v.ashore) {
+                v.landing = -1;
+                return;
+            }
+            if (std::fabs(v.speed) < 2.5f) {
+                Disembark(p, now);
+                return;
+            }
+        }
+        if (now > v.sailing_since + 300) {  // it can't get anywhere: nobody stays out on the water for good
+            if (Moored(v)) Disembark(p, now);
+            else WreckVehicle(v, nullptr);
+            return;
+        }
+        float top = TopSpeed(v.type), want = 0, steer = 0;
+        for (size_t k = m.at; k < m.path.size() && k < m.at + 6; k++)  // on from the nearest point ahead: one it went wide of is past
+            if ((m.path[k] - v.pos).Flat() < (m.path[m.at] - v.pos).Flat()) m.at = k;
+        while (m.at < m.path.size() && (m.path[m.at] - v.pos).Flat() < 8) m.at++;
+        if (to && !m.wants_path) {
+            Vec3 next{to->x, 0, to->z};
+            size_t k = m.at;
+            while (k + 1 < m.path.size() && (m.path[k] - v.pos).Flat() < 11) k++;
+            if (k < m.path.size()) next = m.path[k];
+            Vec3 d = next - v.pos;
+            steer = Turn(std::atan2(d.x, d.z) - v.yaw);
+            if (std::fabs(steer) < 2.4f || m.avoid == 0) m.avoid = steer < 0 ? -1.f : 1.f;
+            else steer = std::fabs(steer) * m.avoid;  // right about: on round the way it began
+            want = top * std::clamp(1.25f - std::fabs(steer), 0.2f, 1.f);
+            if (busy) want *= v.ashore ? 0.7f : 0.4f;
+            if (v.ashore) want = std::min(want, 1.8f + left * 0.35f);
+        }
+        if (now < v.reverse_until) want = -4, steer = m.reverse_turn;
+        if (waiting) want = 0, steer = 0;
+        v.speed += std::clamp(want - v.speed, -4.5f * dt, 3.5f * dt);
+        float rate = 0.3f + std::min(std::fabs(v.speed), 7.f) * 0.07f, turn = std::clamp(steer, -rate * dt, rate * dt);
+        if (v.speed < 0) turn = -turn;
+        v.yaw = Turn(v.yaw + turn);
+        Vec3 forward{std::sin(v.yaw), 0, std::cos(v.yaw)}, side{forward.z, 0, -forward.x};
+        Vec3 middle{v.pos.x, nav.water, v.pos.z}, next = v.pos + forward * (v.speed * dt);
+        if (std::fabs(v.speed) > 0.05f) {
+            float reach = v.speed > 0 ? 6.5f + v.speed * 0.25f : -6;
+            Vec3 bow = middle + forward * reach, at;
+            bool blocked = !sea.solid(bow + Vec3{0, 1, 0}, bow - Vec3{0, 150, 0}, at) || at.y > nav.water - 0.6f;  // aground, or off the map
+            for (float s : {0.f, 2.f, -2.f})
+                for (float h : {0.5f, 1.6f})
+                    blocked = blocked || sea.solid(middle + side * s + Vec3{0, h, 0}, bow + side * s + Vec3{0, h, 0}, at);
+            for (const auto& o : vehicles_) {
+                if (o.get() == &v || o->gone || !Boat(o->type)) continue;
+                Vec3 d = o->pos - v.pos;
+                float along = (d.x * forward.x + d.z * forward.z) * (v.speed > 0 ? 1.f : -1.f), across = std::fabs(d.x * side.x + d.z * side.z);
+                if (along <= 0 || along > 26 || across > 7) continue;
+                if (along < 13 && across < 5) blocked = true;
+                else if (v.speed > 0) v.yaw = Turn(v.yaw + (d.x * side.x + d.z * side.z > 0 ? -rate : rate) * dt), v.speed = std::min(v.speed, 5.f);
+            }
+            if (blocked) next = v.pos, v.speed = 0;
+        }
+        if (std::fabs(v.speed) < 0.4f && std::fabs(want) > 0) {
+            if (!v.stuck_since) v.stuck_since = now;
+            if (now - v.stuck_since > 1.5) {
+                v.stuck_since = 0;
+                if (to && left < 14 && v.ashore && Moored(v)) {  // as near as it gets
+                    Disembark(p, now);
+                    return;
+                }
+                bool back = now < v.reverse_until;  // it can't back off either
+                v.reverse_until = back ? 0 : now + 2.5;
+                m.reverse_turn = steer >= 0 ? -1.f : 1.f;
+                if (to && ++m.car_stuck > 4) v.cut_off |= 1u << v.landing, v.landing = -1, m.car_stuck = 0;
+                else if (to) MakeFor(p, *to);
+            }
+        } else {
+            v.stuck_since = 0;
+        }
+        // the bow up with speed, over into a turn, and a little swell
+        float pitch = -0.07f * v.speed / top + 0.012f * std::sin(float(now) * 1.3f + float(p.slot));
+        float roll = kBankLeft * std::clamp(turn / std::max(dt, 0.001f) * v.speed * 0.02f, -0.16f, 0.16f) + 0.015f * std::sin(float(now) * 0.9f);
+        v.pitch += std::clamp(pitch - v.pitch, -0.25f * dt, 0.25f * dt), v.roll += std::clamp(roll - v.roll, -0.4f * dt, 0.4f * dt);
+        v.pos = {next.x, nav.water, next.z};
+        if (!v.parts.empty()) v.parts[0]->dirty |= 1;
+        b.pos = v.pos, b.vel = forward * v.speed, b.yaw = Turn(-v.yaw);
+        b.ghost->dirty |= 4;
+    }
+
+    // Ashore: each of the crew follows when the wheel is free, all to the flag they came for.
+    void Disembark(Player& p, double now) {
+        Vehicle& v = *p.body->vehicle;
+        v.shunned_until = now + 45, v.landing = -1, v.pitch = v.roll = 0;
+        GetOutBot(p, now);
+        if (int f = v.voyage_flag; f >= 0 && flags_[size_t(f)].owner != p.team) {
+            Vec3 at;
+            SpawnPlace(f, at);
+            p.mind.flag = f, p.mind.goal = at, p.mind.flag_until = now + 180;
+        } else {
+            ChooseFlag(p, now);
+        }
+    }
+    // Riding in a boat with nobody at the wheel: out if it lies at a landing, else to the wheel.
+    void TakeOver(Player& p, Vehicle& v, double now) {
+        if (Moored(v)) {
+            Disembark(p, now);
+            return;
+        }
+        if (v.seats[0].rider >= 0 || !link.Known(v.seats[0].sim)) return;
+        StillGun(v, p.body->seat);
+        v.seats[size_t(p.body->seat)].rider = -1, v.seats[0].rider = p.slot;
+        p.body->seat = 0, p.body->seated = false;
+        p.body->ghost->dirty |= 4;
+        NewVoyage(v, now), p.mind.car_stuck = 0;
+        p.mind.wants_path = false, p.mind.path.clear();
     }
 
     // A bot with far to go takes an empty vehicle of its side close by.
@@ -971,13 +1246,16 @@ private:
             Vehicle& v = *owned;
             if (v.team != p.team || v.seats.empty() || v.seats[0].rider >= 0 || v.claimed >= 0 || now < v.shunned_until) continue;
             bool air = Flyable(v);  // a helicopter standing near is always worth taking
-            if (!air && (walk || !Drivable(v))) continue;
-            float d = (v.pos - b.pos).Flat();
-            if (d < (air ? 70.f : 50.f) && d - (air ? 40.f : 0.f) < nearest) nearest = d - (air ? 40.f : 0.f), best = &v;
+            if (!air && ((Boat(v.type) ? AtFlag(p) : walk) || !Drivable(v))) continue;
+            float d = (Beside(v) - b.pos).Flat();
+            bool near = Boat(v.type) ? Sailable(v, b) : d < (air ? 70.f : 50.f);
+            float keen = air ? 40.f : Boat(v.type) ? 60.f : 0.f;
+            if (near && d - keen < nearest) nearest = d - keen, best = &v;
         }
         if (!best) return;
-        best->claimed = p.slot, m.car = best, m.car_seat = 0, m.car_until = now + 35;
-        m.goal = best->pos, m.wants_path = true, m.path.clear();
+        best->claimed = p.slot, m.car = best, m.car_seat = 0, m.car_until = now + 35 + (Boat(best->type) ? (Beside(*best) - b.pos).Flat() / 4 : 0);
+        if (Boat(best->type)) best->shunned_until = now + 60;  // the next to try, if this one doesn't get there
+        m.goal = Beside(*best), m.wants_path = true, m.path.clear();
         best->taken_at = now, Recruit(p, *best, now);  // a crew, while the side is still about
     }
 
@@ -994,17 +1272,17 @@ private:
         if (m.car_seat > 0) {  // to ride: while its driver waits
             Seat& seat = v.seats[size_t(m.car_seat)];
             bool near = m.target >= 0 && now - m.last_seen < 0.5 &&  // an enemy: a helicopter's gunner minds only one close by
-                        (!Aircraft(v.type) || (players_[size_t(m.target)].body->pos - b.pos).Flat() < 30);
+                        ((!Aircraft(v.type) && !Boat(v.type)) || (players_[size_t(m.target)].body->pos - b.pos).Flat() < 30);
             bool pilot = Piloted(v, p.team);  // one at the controls, or on his way
-            bool off = !pilot || v.health <= 0 || seat.rider >= 0 || !link.Known(seat.sim) || now > v.wait_until || near;
+            bool off = !pilot || (Boat(v.type) && !Moored(v)) || v.health <= 0 || seat.rider >= 0 || !link.Known(seat.sim) || now > v.wait_until || near;
             if (off) {
                 if (seat.coming == p.slot) seat.coming = -1;
                 m.car = nullptr, m.car_seat = 0, m.next_car = now + 10;
                 ChooseFlag(p, now);
                 return true;
             }
-            if ((v.pos - b.pos).Flat() > (Aircraft(v.type) ? 7.f : 4.5f)) {
-                if ((m.goal - v.pos).Flat() > 3) m.goal = v.pos, m.path.clear(), m.wants_path = true;
+            if (Vec3 at = Beside(v); (at - b.pos).Flat() > Within(v)) {
+                if ((m.goal - at).Flat() > 3) m.goal = at, m.path.clear(), m.wants_path = true;
                 return true;
             }
             seat.coming = -1, seat.rider = p.slot;
@@ -1014,27 +1292,28 @@ private:
             return false;
         }
         bool air = Aircraft(v.type);
-        if (!(air ? Flyable(v) : Drivable(v)) || v.seats[0].rider >= 0 || (m.target >= 0 && now - m.last_seen < 0.5)) {
+        if (!(air ? Flyable(v) : Drivable(v)) || (Boat(v.type) && !Moored(v)) || v.seats[0].rider >= 0 ||
+            (m.target >= 0 && now - m.last_seen < 0.5 && (!Boat(v.type) || (players_[size_t(m.target)].body->pos - b.pos).Flat() < 30))) {
             v.claimed = -1, m.car = nullptr, m.next_car = now + 10;
             if (m.flag >= 0) m.goal = flags_[size_t(m.flag)].pos, m.path.clear(), m.wants_path = true;
             else ChooseFlag(p, now);
             return true;
         }
         if (now > m.car_until) {  // it is taking too long
-            if (air) v.shunned_until = now + 120;  // likely out of reach on foot
+            if (air || Boat(v.type)) v.shunned_until = now + 120;  // likely out of reach on foot
             v.claimed = -1, m.car = nullptr, m.next_car = now + 15;
             ChooseFlag(p, now);
             return true;
         }
-        if ((v.pos - b.pos).Flat() > (air ? 7.f : 4.5f)) {  // walking there along the path
+        if (Vec3 at = Beside(v); (at - b.pos).Flat() > Within(v)) {  // walking there along the path
             if (!air && GunFree(v) && now > m.next_car) Recruit(p, v, now), m.next_car = now + 1;
-            if ((m.goal - v.pos).Flat() > 3) m.goal = v.pos, m.path.clear(), m.wants_path = true;
+            if ((m.goal - at).Flat() > 3) m.goal = at, m.path.clear(), m.wants_path = true;
             return true;
         }
         v.claimed = -1, m.car = nullptr;
         ChooseFlag(p, now);
         bool crew = std::any_of(v.seats.begin() + 1, v.seats.end(), [](const Seat& s) { return s.rider >= 0 || s.coming >= 0; });
-        if (!air && (m.flag < 0 || (!crew && (flags_[size_t(m.flag)].pos - b.pos).Flat() < 100))) {  // no need now
+        if (!air && !Boat(v.type) && (m.flag < 0 || (!crew && (flags_[size_t(m.flag)].pos - b.pos).Flat() < 100))) {  // no need now
             m.next_car = now + 20;
             return true;
         }
@@ -1049,6 +1328,13 @@ private:
             Recruit(p, v, now);
             return false;
         }
+        if (Boat(v.type)) {
+            NewVoyage(v, now);
+            m.car_stuck = 0, m.wants_path = false, m.path.clear();
+            v.wait_until = std::min(v.wait_until, now + 15);
+            Recruit(p, v, now);
+            return false;
+        }
         m.car_stuck = 0, m.car_best = (flags_[size_t(m.flag)].pos - v.pos).Flat();
         v.wait_until = std::min(v.wait_until, now + 12);
         Recruit(p, v, now);
@@ -1057,6 +1343,7 @@ private:
     }
 
     void Recruit(Player& driver, Vehicle& v, double now) {
+        bool boat = Boat(v.type);     // a boat too, but nobody only to ride along
         bool air = Aircraft(v.type);  // a helicopter takes gunners, who wait longer and come farther
         if (now >= v.wait_until) v.wait_until = now;
         std::vector<size_t> order;  // the guns first, then the seats a soldier shoots from, then the rest
@@ -1065,20 +1352,21 @@ private:
                 if ((v.seats[k].gun ? 0 : v.seats[k].open ? 1 : 2) == want) order.push_back(k);
         for (size_t k : order) {
             Seat& seat = v.seats[k];
-            if (seat.rider >= 0 || seat.coming >= 0 || !link.Known(seat.sim) || (air && !seat.gun && !seat.open)) continue;
+            if (seat.rider >= 0 || seat.coming >= 0 || !link.Known(seat.sim) || ((air || boat) && !seat.gun && !seat.open)) continue;
             Player* best = nullptr;
-            float nearest = air ? 130.f : v.seats[0].rider >= 0 ? 25.f : 50.f;  // only from close by once the driver sits waiting
+            float nearest = air ? 130.f : boat ? 90.f : v.seats[0].rider >= 0 ? 25.f : 50.f;  // only from close by once the driver sits waiting
             for (Player& o : players_) {
                 if (!o.bot || !o.Alive() || o.team != driver.team || o.body->vehicle || !o.body->outside || o.mind.car) continue;
-                if (o.mind.target >= 0 && now - o.mind.last_seen < 2) continue;
-                float d = (o.body->pos - v.pos).Flat();
+                if ((o.mind.target >= 0 && now - o.mind.last_seen < 2) || (boat && AtFlag(o))) continue;
+                float d = (o.body->pos - Beside(v)).Flat();
+                if (boat && v.claimed >= 0) d = std::min(d, (o.body->pos - driver.body->pos).Flat());  // along with him, all the way there
                 if (d < nearest) nearest = d, best = &o;
             }
             if (!best) break;
             Mind& m = best->mind;
             seat.coming = best->slot, m.car = &v, m.car_seat = int(k);
-            m.goal = v.pos, m.path.clear(), m.wants_path = true;
-            v.wait_until = air ? std::min(now + 25, v.taken_at + 28) : now + (v.seats[0].rider >= 0 ? 12 : 35);
+            m.goal = Beside(v), m.path.clear(), m.wants_path = true;
+            v.wait_until = boat ? now + 10 + (best->body->pos - m.goal).Flat() / 5 : air ? std::min(now + 25, v.taken_at + 28) : now + (v.seats[0].rider >= 0 ? 12 : 35);
         }
     }
 
@@ -1094,9 +1382,14 @@ private:
         if (b.seat != 0) {  // riding: out when the driver is, though not from a helicopter in the air
             b.pos = v.pos;
             bool pilot = Piloted(v, p.team);  // the crew waits for a driver on his way
-            if (b.seated && (!pilot || v.health <= 0) && !(Aircraft(v.type) && v.flight)) GetOutBot(p, now);
+            if (b.seated && !pilot && Boat(v.type) && v.health > 0) TakeOver(p, v, now);
+            else if (b.seated && (!pilot || v.health <= 0) && !(Aircraft(v.type) && v.flight)) GetOutBot(p, now);
             else if (b.seated && v.seats[size_t(b.seat)].gun) Gunner(p, v, now, dt);
             else if (b.seated && v.seats[size_t(b.seat)].open) Passenger(p, v, now, dt);
+            return;
+        }
+        if (Boat(v.type)) {
+            Sail(p, now, dt);
             return;
         }
         if (!b.seated) return;    // the client has not put the soldier in the seat yet
@@ -1641,6 +1934,16 @@ private:
         Vec3 side{std::cos(v.yaw), 0, -std::sin(v.yaw)}, back{-std::sin(v.yaw), 0, -std::cos(v.yaw)};
         float out = b.seat % 2 ? -3.2f : 3.2f;
         b.pos = guest.Ground(v.pos + side * out + back * (float(b.seat / 2) * 2.5f) + Vec3{0, 2, 0}, 0);
+        if (const Landing* l = Boat(v.type) ? Moored(v) : nullptr) {  // onto the shore, not beside each other in the water
+            b.pos = l->foot;
+            for (int i = 0; i < 8; i++) {
+                float a = Random(0, 6.283f), r = Random(1, 2.4f);
+                Vec3 at = l->foot + Vec3{std::sin(a) * r, 0, std::cos(a) * r};
+                if (!nav.Step(l->foot, at)) continue;
+                b.pos = at;
+                break;
+            }
+        }
         b.vehicle = nullptr, b.seat = -1, b.seated = false, b.outside = false, b.seat_aim = false;
         b.ghost->dirty |= 4;
         p.mind.path.clear(), p.mind.wants_path = true, p.mind.next_car = now + 20;
@@ -1831,7 +2134,14 @@ private:
             int type = vehicle_type_[it->second];
             Vec3 at;
             float yaw = 0;
-            if (!FindRoom(type, s, taken, at, yaw)) {
+            bool found = false;
+            if (Boat(type))  // at its landing, along the shore
+                for (const Landing& l : Landings(level_)) {
+                    Vec3 p{l.x, 0, l.z};
+                    if (found || (p - Vec3{s.x, 0, s.z}).Flat() > 2 || std::any_of(taken.begin(), taken.end(), [&](const auto& t) { return (t.first - p).Flat() < 18; })) continue;
+                    if (Fits(type, p, l.yaw) || Fits(type, p, l.yaw, true)) found = true, at = p, yaw = l.yaw;
+                }
+            if (!found && !FindRoom(type, s, taken, at, yaw)) {
                 continue;
             }
             taken.push_back({at, type});
@@ -1981,6 +2291,7 @@ private:
         switch (type) {
         case 4: return 0.35f;           // a tank
         case 3: case 6: return 0.5f;   // an APC
+        case 0xC: return 0.65f;        // a boat
         default: return 1.f;
         }
     }
@@ -2052,6 +2363,7 @@ private:
         v.health = 100, v.speed = 0, v.fall = 0;
         v.shots = 0, v.burst = 0, v.next_shot = 0, v.stuck_since = 0, v.reverse_until = 0, v.wait_until = 0, v.human = false, v.shunned_until = 0;
         v.vel = {}, v.rotor = 0, v.blades = 0, v.flight = 0, v.next_rocket = 0, v.prey = -1, v.run_until = 0;
+        v.landing = v.voyage_flag = -1, v.patrol_until = 0;
         v.pos = v.home, v.yaw = v.home_yaw, v.pitch = v.roll = 0;
         MakeVehicleGhost(v);
     }
@@ -2086,7 +2398,8 @@ private:
             bool near = false;
             for (const Player& p : players_)
                 if (p.Alive() && p.team == v.team && (p.body->pos - v.pos).Flat() < 20) near = true;
-            if (empty && !near && (v.pos - v.home).Flat() > 30) {
+            float strayed = Boat(v.type) && !Landings(level_).empty() && !Moored(v) ? 9.f : 30.f;  // a boat off its landing is no use to bots
+            if (empty && !near && (v.pos - v.home).Flat() > strayed) {
                 if (!v.empty_since) v.empty_since = now;
                 if (now - v.empty_since > 60) {
                     RemoveVehicle(v);
@@ -2604,9 +2917,9 @@ private:
             bool free = GunFree(v) || (air && std::any_of(v.seats.begin(), v.seats.end(), [](const Seat& s) { return s.open && s.rider < 0 && s.coming < 0; }));
             if (!pilot || !free) continue;
             int best = -1;
-            float nearest = air ? 140.f : 35.f;
+            float nearest = air ? 140.f : Boat(v.type) ? 110.f : 35.f;
             for (size_t i = 0; i < flags_.size(); i++)
-                if (float d = (flags_[i].pos - v.pos).Flat(); flags_[i].owner == team && d < nearest) nearest = d, best = int(i);
+                if (float d = (flags_[i].pos - Beside(v)).Flat(); flags_[i].owner == team && d < nearest) nearest = d, best = int(i);
             if (best >= 0) return best;
         }
         return -1;
@@ -3074,7 +3387,7 @@ private:
     void ChangeLevel(int next) {
         LOGI("bots: next map %s", kLevels[next].name);
         level_ = next;
-        running_ = false, changing_ = true, searching_ = -1;
+        running_ = false, changing_ = true, searching_ = -1, sea_for_ = -1;
         ride_ = kOnFoot, grant_ = false, release_ = false;
         link.DestroyAll();
         players_.clear(), flags_.clear(), corpses_.clear(), shells_.clear(), strikes_.clear(), vehicles_.clear(), trees_.clear();
@@ -3201,10 +3514,39 @@ private:
 
     // ---- bots
 
+    static bool Driving(const Player& p) { return p.body->vehicle && p.body->seat == 0 && !Boat(p.body->vehicle->type); }
+
+    // The way over the water for a boat's driver: quick to find, so it does not wait for the soldiers' searches.
+    void SeaPaths() {
+        auto asks = [](const Player& p) { return p.bot && p.Alive() && p.mind.wants_path && p.body->vehicle && p.body->seat == 0 && Boat(p.body->vehicle->type); };
+        if (sea_for_ >= 0 && (!asks(players_[size_t(sea_for_)]) || (players_[size_t(sea_for_)].mind.goal - sea_goal_).Length() > 1)) sea_for_ = -1;
+        for (Player& p : players_)
+            if (sea_for_ < 0 && asks(p)) {
+                sea_for_ = p.slot, sea_goal_ = p.mind.goal;
+                const Vehicle* own = p.body->vehicle;
+                Vec3 goal = p.mind.goal;
+                sea.taken = [this, own, goal](const Vec3& at) {
+                    if ((at - own->pos).Flat() < 12 || (at - goal).Flat() < 8) return false;
+                    return std::any_of(vehicles_.begin(), vehicles_.end(), [&](const auto& o) {
+                        return o.get() != own && Boat(o->type) && !o->gone && std::fabs(o->speed) < 1 && (o->pos - at).Flat() < 11;
+                    });
+                };
+                sea.water = nav.water, sea.afloat = true, sea.wide = 2.8f;
+                sea.Begin(p.body->vehicle->pos, p.mind.goal);
+            }
+        if (sea_for_ < 0 || !sea.Run(0.003)) return;
+        Player& p = players_[size_t(sea_for_)];
+        Vehicle& v = *p.body->vehicle;
+        sea_for_ = -1;
+        p.mind.wants_path = false, p.mind.path = sea.path, p.mind.at = 1;
+        if (!sea.reached && v.landing >= 0 && (sea.path.back() - p.mind.goal).Flat() > 15) v.cut_off |= 1u << v.landing, v.landing = -1;
+    }
+
     void Paths() {
+        SeaPaths();
         if (searching_ < 0) {
             for (Player& p : players_)  // a driver waiting first: it is stopped until it has a way
-                if (searching_ < 0 && p.bot && p.Alive() && p.mind.wants_path && p.body->vehicle && p.body->seat == 0) {
+                if (searching_ < 0 && p.bot && p.Alive() && p.mind.wants_path && Driving(p)) {
                     searching_ = p.slot, searched_ = p.body, search_began_ = Now();
                     nav.wide = 1.7f;
                     Vec3 from = p.body->vehicle->pos;  // from the ground under it
@@ -3215,7 +3557,7 @@ private:
                 }
             for (size_t i = 0; i < players_.size() && searching_ < 0; i++) {
                 Player& p = players_[next_search_ = (next_search_ + 1) % players_.size()];
-                if (p.bot && p.Alive() && p.mind.wants_path) {
+                if (p.bot && p.Alive() && p.mind.wants_path && !(p.body->vehicle && Boat(p.body->vehicle->type))) {
                     searching_ = p.slot, searched_ = p.body, search_began_ = Now();
                     nav.wide = p.body->vehicle && p.body->seat == 0 ? 1.7f : 0;
                     search_goal_ = p.mind.goal;
@@ -3470,7 +3812,8 @@ private:
     double search_began_ = 0;
     uint32_t last_shell_ = 0;
     double last_shell_at_ = 0;
-    Vec3 search_goal_;
+    Vec3 search_goal_, sea_goal_;
+    int sea_for_ = -1;  // the boat driver whose way is being looked for
     std::vector<std::shared_ptr<Shell>> shells_;
     std::vector<Strike> strikes_;
     int searching_ = -1;
