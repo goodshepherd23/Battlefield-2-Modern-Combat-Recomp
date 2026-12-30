@@ -178,6 +178,14 @@ bool Nav::Run(double seconds) {
             if (searching_wide_ > 0) {  // not kept with the cell: that is a soldier's
                 Vec3 d = to - pos, at;
                 if (std::fabs(d.y) > 0.8f * d.Flat()) continue;  // a hillside is no road
+                // nor is the side of one, unless it stands there already: across the way the ground slopes no more than along it
+                if ((pos - start_).Flat() > 6) {
+                    Vec3 across = Vec3{-d.z, 0, d.x} * (0.6f / std::max(0.01f, d.Flat())), l = to + across, r = to - across;
+                    if (Ground(l, 1.2f, 1.5f) && Ground(r, 1.2f, 1.5f)) {
+                        float a = l.y - to.y, b = to.y - r.y;
+                        if (a * b > 0 && std::min(std::fabs(a), std::fabs(b)) > 0.8f * 0.6f) continue;
+                    }
+                }
                 Vec3 side = Vec3{-d.z, 0, d.x} * (searching_wide_ / std::max(0.01f, d.Flat())), up{0, 1.1f, 0}, high{0, 2.1f, 0};
                 rays += 4;
                 if (ray(pos + side + up, to + side + up, at) || ray(pos - side + up, to - side + up, at)) continue;
