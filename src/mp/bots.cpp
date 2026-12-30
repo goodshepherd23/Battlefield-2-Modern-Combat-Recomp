@@ -813,6 +813,8 @@ struct Vehicle {
     double taken_at = 0;    // when a bot last got in to drive, and where it stood then
     Vec3 taken_from;
     double shunned_until = 0;  // bots leave it alone: the last one couldn't get it anywhere
+    bool ledge = false;        // stopped short of an edge: it turns where it stands
+    bool wedged = false;       // and there was no way for it at all from where it is
     // a helicopter's flight
     Vec3 vel;              // m/s
     Vec3 paced, pace;      // while the player drives it: where it was, and how it moves
@@ -2206,6 +2208,8 @@ private:
         if (waiting) want = 0, steer = 0;
         v.speed += std::clamp(want - v.speed, -9 * dt, 4 * dt);
         float rate = 0.25f + std::min(std::fabs(v.speed), 6.f) * 0.12f;  // a tracked vehicle turns on the spot
+        if (v.ledge) rate = 1.2f;  // no room to back off on a bridge
+        v.ledge = false;
         v.yaw = Turn(v.yaw + std::clamp(steer, -rate * dt, rate * dt));
         Vec3 forward{std::sin(v.yaw), 0, std::cos(v.yaw)};
         Vec3 next = v.pos + forward * (v.speed * dt);
@@ -2233,6 +2237,18 @@ private:
             Vec3 probe = v.pos + forward * (v.speed >= 0 ? 4.f : -4.f);
             Guest::Hit g = guest.Ray(probe + Vec3{0, 3, 0}, probe - Vec3{0, 8, 0}, 1 | 2);
             bool steep = v.speed > 0 && g.hit && g.at.y - (v.pos.y - v.rest) > 3.2f;  // no road: a hillside nobody gets down from
+            // Nor over an edge or up on a crate: the land rises and falls by degrees, a trench or a wall's top all at once.
+            // A crack in the ground, or the space between two beams, is no edge.
+            float land = v.pos.y - v.rest;
+            int low = 0;
+            float ahead = v.speed > 5 ? 4.6f : 3.6f;  // it stops at once; a narrow bridge leaves no more room
+            for (float far = 0.5f; far < ahead && !steep; far += 0.5f) {
+                Vec3 at = v.pos + forward * (v.speed >= 0 ? far : -far);
+                Guest::Hit h = guest.Ray({at.x, land + 2, at.z}, {at.x, land - 8, at.z}, 1 | 2);
+                if (h.hit && h.at.y > land - 1.2f - 0.5f * float(low)) land = h.at.y, low = 0;
+                else steep = v.ledge = ++low >= 3;
+            }
+            if (Under(next.x, next.z, v.pos.y, v.rest) > v.pos.y - v.rest + 1.4f) steep = true;  // as Place finds it
             if (!g.hit || g.at.y < nav.water + 0.2f || steep) next = v.pos, v.speed = 0;
         }
         float left = m.flag >= 0 ? (flags_[size_t(m.flag)].pos - v.pos).Flat() : 0;
@@ -2681,14 +2697,22 @@ private:
     }
 
     // The vehicle at a spot on the ground, tilted as the ground is.
-    void Place(Vehicle& v, const Vec3& at) {
+    // What a vehicle at height y stands on at a point, `rest` above it: not a roof or a beam it passes below.
+    float Under(float x, float z, float y, float rest) {
         constexpr uint32_t kGround = 1 | 2;  // the land and what is built on it, no vehicles or soldiers
-        auto height = [&](float x, float z) {
-            Guest::Hit h = guest.Ray({x, at.y + 4, z}, {x, at.y - 30, z}, kGround);
-            return h.hit ? h.at.y : at.y;
-        };
+        float land = y - rest;
+        Guest::Hit h = guest.Ray({x, y + 4, z}, {x, y - 30, z}, kGround);
+        if (h.hit && h.at.y > land + 2)
+            if (Guest::Hit low = guest.Ray({x, land + 2, z}, {x, land - 1.4f, z}, kGround); low.hit) h = low;
+        return h.hit ? h.at.y : y;
+    }
+    void Place(Vehicle& v, const Vec3& at) {
+        auto height = [&](float x, float z) { return Under(x, z, at.y, v.rest); };
         Vec3 f{std::sin(v.yaw), 0, std::cos(v.yaw)}, r{f.z, 0, -f.x};
         float centre = height(at.x, at.z);
+        for (float d : {0.5f, -0.5f, 1.f, -1.f})  // over a gap between two beams: it rests on them
+            if (centre > at.y - v.rest - 1.2f) break;
+            else if (float h = height(at.x + f.x * d, at.z + f.z * d); h > centre + 1.2f && std::fabs(h - (at.y - v.rest)) < 1.4f) centre = h;
         auto near = [centre](float h) { return std::fabs(h - centre) > 1.2f ? centre : h; };  // a wall or a drop: not the ground it stands on
         float front = near(height(at.x + f.x * 2, at.z + f.z * 2)), back = near(height(at.x - f.x * 2, at.z - f.z * 2));
         float right = near(height(at.x + r.x * 1.2f, at.z + r.z * 1.2f)), left = near(height(at.x - r.x * 1.2f, at.z - r.z * 1.2f));
@@ -3183,7 +3207,7 @@ private:
     void RespawnVehicle(Vehicle& v) {
         v.gone = false, v.respawn_at = 0;
         v.health = 100, v.speed = 0, v.fall = 0;
-        v.shots = 0, v.burst = 0, v.next_shot = 0, v.stuck_since = 0, v.reverse_until = 0, v.wait_until = 0, v.human = false, v.shunned_until = 0;
+        v.shots = 0, v.burst = 0, v.next_shot = 0, v.stuck_since = 0, v.reverse_until = 0, v.wait_until = 0, v.human = false, v.shunned_until = 0, v.wedged = v.ledge = false;
         v.vel = {}, v.rotor = 0, v.blades = 0, v.flight = 0, v.next_rocket = 0, v.prey = -1, v.run_until = 0;
         v.landing = v.voyage_flag = -1, v.patrol_until = 0;
         v.pos = v.home, v.yaw = v.home_yaw, v.pitch = v.roll = 0;
@@ -3210,7 +3234,7 @@ private:
                 continue;
             }
             if (!v.built) continue;
-            if (PlayerDrives(v)) Pace(v.paced, v.pace, v.pos, dt);
+            if (PlayerDrives(v)) Pace(v.paced, v.pace, v.pos, dt), v.wedged = false;
             else v.paced = v.pos, v.pace = {};
             bool empty = Empty(v);
             if (Aircraft(v.type) && (v.seats.empty() || v.seats[0].rider < 0 || v.health <= 0)) Drop(v, dt);  // nobody at the controls
@@ -3228,9 +3252,12 @@ private:
             for (const Player& p : players_)
                 if (p.Alive() && p.team == v.team && (p.body->pos - v.pos).Flat() < 20) near = true;
             float strayed = Boat(v.type) && !Landings(level_).empty() && !Moored(v) ? 9.f : 30.f;  // a boat off its landing is no use to bots
-            if (empty && !near && (v.pos - v.home).Flat() > strayed) {
+            bool lost = v.wedged;  // soon, where no bot can drive it out, unless the player would see it go
+            for (const Player& p : players_)
+                if (!p.bot && p.Alive() && (p.body->pos - v.pos).Flat() < 90) lost = false;
+            if (empty && (lost ? (v.pos - v.home).Flat() > 15 : !near && (v.pos - v.home).Flat() > strayed)) {
                 if (!v.empty_since) v.empty_since = now;
-                if (now - v.empty_since > 60) {
+                if (now - v.empty_since > (lost ? 8 : 60)) {
                     RemoveVehicle(v);
                     v.respawn_at = now + 3;
                     continue;
@@ -4438,8 +4465,11 @@ private:
         else if (!nav.reached && !driving && p.mind.car && p.mind.car_seat == 0 && !Fixed(p.mind.car->type) &&
                  (nav.path.back() - Beside(*p.mind.car)).Flat() > Within(*p.mind.car))
             p.mind.car->shunned_until = Now() + 120, p.mind.car_until = 0;  // out of reach: something else, then
+        if (driving && (p.body->vehicle->wedged = !nav.reached && nav.boxed))
+            p.body->vehicle->shunned_until = std::max(p.body->vehicle->shunned_until, Now() + 60);
+        bool nowhere = nav.path.size() < 2 || (nav.boxed && (nav.path.back() - p.body->pos).Flat() < 1);
         if (nav.reached) p.mind.boxed = 0;
-        else if (nav.path.size() < 2 && !p.body->vehicle && !Restart(p)) Scramble(p);
+        else if (nowhere && !p.body->vehicle && !Restart(p)) Scramble(p);
     }
 
     // Boxed in for good: begun again from one of its side's places, unless the player is near enough to see it happen.
