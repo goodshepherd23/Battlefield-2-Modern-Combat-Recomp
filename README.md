@@ -225,8 +225,9 @@ In **F10 → Multiplayer** you can choose the game mode, pick one map to stay on
 - **Capture the Flag:** each side has one flag, on a stand at its base. Walk up to the enemy's to pick it up and carry
   it back to your own stand. It only counts while your own flag is there. If you die, the flag drops where you fell:
   your side can pick it up and go on, and the enemy sends it home by touching it, or it goes back by itself after 30
-  seconds. The first side to 5 captures wins, or the one ahead after 15 minutes. The map and the HUD show where the
-  flags are.
+  seconds. The first side to 5 captures wins, or the one ahead after 15 minutes. Each side also has 200 tickets and
+  loses one for every death; a side that runs out loses. The captures are shown beside the clock, the tickets by the
+  flags under the map. The map and the HUD show where the flags are.
 - **The bots** take and defend flags, or steal, carry, escort and recover them in Capture the Flag. They fight each other and you, reload, throw grenades and come back after they die.
 - **Vehicles** (fewer in Capture the Flag, and no helicopters)**:** each side has its own at its base: tanks, APCs, jeeps and cars, and on some maps helicopters and
   boats. Walk up to one and press E (LB) to get in, and again to get out. Bots drive the land vehicles to far-off

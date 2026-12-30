@@ -930,7 +930,6 @@ public:
         link.Tick(now);
     }
 
-    bool Ctf() const { return ctf_; }
     void LevelLoaded() {
         if (link.up()) link.Event(2);
     }
@@ -1248,13 +1247,21 @@ private:
         carrying_ = Sign(0, [this] { return Carries(players_[0]); }, [] { return kSignTaken; });
         round_ends_ = Now() + kRoundTime;
         clock_ = Make(kClockLine, 1, [this](BitWriter& w) {
-            w.B(false), w.Str("&&centeralign;&&timer"), w.U(0, 2);
+            w.B(false), w.Str(line_ = ScoreLine()), w.U(0, 2);
             w.B(false), w.B(true), Clock(w), w.B(false);
         }, [this](BitWriter& w, uint32_t m) {
-            w.B(false);
+            w.B(m & 2);
+            if (m & 2) w.B(false), w.Str(line_);
             w.B(m & 1);
             if (m & 1) w.B(true), Clock(w), w.Unorm(1.f / 32, 8), w.B(false), w.B(!round_over_), w.B(false);
         });
+    }
+    // The captures on both sides of the clock, the player's own on the left as by the flags below the map; the numbers
+    // there are the tickets.
+    std::string ScoreLine() const {
+        int own = players_.empty() ? 0 : players_[0].team;
+        return "&&centeralign;" + SideName(own) + " " + std::to_string(captures_[own]) + "    &&timer    " +
+               std::to_string(captures_[own ^ 1]) + " " + SideName(own ^ 1);
     }
     void Clock(BitWriter& w) {
         w.Unorm(float(kRoundTime - std::clamp(round_ends_ - Now(), 0., double(kRoundTime))) / 7200, 16), w.Unorm(kRoundTime / 7200, 16);
@@ -1354,8 +1361,12 @@ private:
             if (by && by->team != t) TakeFlag(f, *by);
             else if (by || (f.away && now > f.return_at)) ReturnFlag(f, by);
         }
+        if (std::string line = ScoreLine(); clock_ && line != line_) line_ = line, clock_->dirty |= 2;
         int ahead = captures_[0] == captures_[1] ? -1 : captures_[0] > captures_[1] ? 0 : 1;
-        if (std::max(captures_[0], captures_[1]) >= kCaptureLimit || now > round_ends_) {
+        const bool out[2] = {tickets_[0] <= 0, tickets_[1] <= 0};
+        for (int t = 0; t < 2; t++) tickets_[t] = std::max(0.f, tickets_[t]);
+        if (out[0] || out[1]) ahead = out[0] && out[1] ? -1 : out[0] ? 1 : 0;
+        if (out[0] || out[1] || std::max(captures_[0], captures_[1]) >= kCaptureLimit || now > round_ends_) {
             EndRound(ahead);
             if (clock_) clock_->dirty |= 1;
         }
@@ -1410,14 +1421,14 @@ private:
         LOGI("bots: %u kits, water at %.1f", unsigned(kits_.size()), nav.water);
         players_.clear(), flags_.clear(), corpses_.clear(), shells_.clear(), strikes_.clear(), vehicles_.clear(), trees_.clear();
         round_over_ = 0, searching_ = -1, sea_for_ = -1, bullet_ = 0, searched_.reset();
-        tickets_[0] = tickets_[1] = kTickets, captures_[0] = captures_[1] = 0;
+        tickets_[0] = tickets_[1] = Tickets(), captures_[0] = captures_[1] = 0;
         clock_ = carrying_ = nullptr;
         root_ = Make(kWorldRoot, 0, [](BitWriter& w) { w.U(0, 10), w.B(false); }, nullptr);
         Make(kLevelSettings, 0, [](BitWriter& w) { w.U(0, 8); }, [](BitWriter& w, uint32_t) { w.U(0, 4); });
         for (int t = 0; t < 2; t++) {
             teams_[t] = Make(kTeam, 1, [t](BitWriter& w) { w.U(uint32_t(t), 2); }, [this, t](BitWriter& w, uint32_t m) {
                 w.B(m & 1);
-                if (m & 1) w.U(ctf_ ? uint32_t(captures_[t]) : uint32_t(std::max(0.f, std::ceil(tickets_[t]))), 12);
+                if (m & 1) w.U(uint32_t(std::max(0.f, std::ceil(tickets_[t]))), 12);
             });
         }
         ReadVehicles();
@@ -3697,7 +3708,7 @@ private:
         p.deaths++, p.ghost->dirty |= 8;
         p.respawn = now + (p.bot ? Random(6, 11) : 5);
         p.spawn_flag = -1;
-        if (!ctf_) tickets_[p.team] -= 1, teams_[p.team]->dirty |= 1;
+        tickets_[p.team] -= 1, teams_[p.team]->dirty |= 1;
         if (by) {
             by->kills++, by->score += 10, by->ghost->dirty |= 2 | 8;
             if (by->mind.target == p.slot) by->mind.target = -1;
@@ -4232,7 +4243,7 @@ private:
     void NextRound() {
         LOGI("bots: next round");
         round_over_ = 0;
-        for (int t = 0; t < 2; t++) tickets_[t] = kTickets, teams_[t]->dirty |= 1;
+        for (int t = 0; t < 2; t++) tickets_[t] = Tickets(), teams_[t]->dirty |= 1;
         captures_[0] = captures_[1] = 0;
         if (ctf_) NewCtfRound();
         else
@@ -4266,7 +4277,7 @@ private:
             int from = n[0] > n[1] + 1 ? 0 : n[1] > n[0] + 1 ? 1 : -1;
             if (from < 0) break;
             if (!p.bot || p.team != from) continue;
-            if (p.Alive()) Kill(p, nullptr, {}), tickets_[from] += ctf_ ? 0.f : 1.f;
+            if (p.Alive()) Kill(p, nullptr, {}), tickets_[from] += 1;
             p.team ^= 1;
             p.name = FreeName(p.team);  // a player's name is only sent with the player, so this is a new one
             link.Destroy(p.ghost);
@@ -4683,11 +4694,12 @@ private:
         b.ghost->dirty |= 4 | 8;
     }
 
-    static constexpr float kTickets = 100, kFlagRadius = 16, kPitchUp = 1;
+    static constexpr float kTickets = 100, kCtfTickets = 200, kFlagRadius = 16, kPitchUp = 1;
     bool running_ = false, watching_ = false;
     int level_ = 0, menu_state_ = kMenuInGame, winner_ = 0;
     bool changing_ = false;  // the client leaves its level: waiting for its objects to go before it loads the next
     std::string sides_[2];
+    float Tickets() const { return ctf_ ? kCtfTickets : kTickets; }  // what a side starts with
     float tickets_[2] = {kTickets, kTickets};
     uint32_t bullet_ = 0;
     Vec3 bullet_at_;
@@ -4720,6 +4732,7 @@ private:
     bool ctf_ = false;  // Capture the Flag, else Conquest
     int captures_[2] = {};
     double round_ends_ = 0, clock_at_ = 0;
+    std::string line_;  // the clock's, as last sent
     Vec3 centre_;  // of the ground fought over
     Ghost *clock_ = nullptr, *carrying_ = nullptr;
 };
@@ -4899,11 +4912,4 @@ X86_EXTERN_FUNC(__imp__sub_001E8D80);
 X86_FUNC(sub_001E8D80) {
     if (match) match->ExactAim(ctx.eax, ctx.esi);
     __imp__sub_001E8D80(ctx, base);
-}
-
-// The number of a side's score by its flag: it flashes from 20 down, a warning about tickets. Captures stay below that.
-X86_EXTERN_FUNC(__imp__sub_000A1715);
-X86_FUNC(sub_000A1715) {
-    if (match && match->Ctf()) W32(R32(ctx.esp + 4) + 0xC8, 0);
-    __imp__sub_000A1715(ctx, base);
 }
