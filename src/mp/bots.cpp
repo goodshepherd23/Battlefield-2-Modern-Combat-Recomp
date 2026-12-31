@@ -2126,6 +2126,18 @@ private:
     }
 
     // A bot drives: along its path, the vehicle kept on the ground here, the client shown where it is.
+    // Is a spot on the way of a bot, give or take, or between him and the point he steers for? And how high is the way there?
+    static bool OnWay(const Mind& m, const Vec3& from, const Vec3& aim, const Vec3& at, float& height) {
+        if (m.at >= m.path.size()) return false;
+        float best = 2.5f;
+        size_t first = std::max<size_t>(m.at, 12) - 12, last = std::min(m.at + 2, m.path.size() - 1);
+        for (size_t i = first; i <= last; i++) {
+            Vec3 a = i < last ? m.path[i] : from, d = (i < last ? m.path[i + 1] : aim) - a, to = at - a;
+            float t = std::clamp((to.x * d.x + to.z * d.z) / std::max(0.01f, d.x * d.x + d.z * d.z), 0.f, 1.f);
+            if (float off = (a + d * t - at).Flat(); off < best) best = off, height = a.y + d.y * t;
+        }
+        return best < 2.5f;
+    }
     void Drive(Player& p, double now, float dt) {
         Mind& m = p.mind;
         Body& b = *p.body;
@@ -2174,10 +2186,12 @@ private:
             return;
         }
         float top = TopSpeed(v.type), want = 0, steer = 0;
+        Vec3 aim = v.pos;
         if (m.at < m.path.size()) {
             size_t k = m.at;  // a point some way on, so the corners are cut a little
             while (k + 1 < m.path.size() && (m.path[k] - v.pos).Flat() < 7) k++;
-            Vec3 d = m.path[k] - v.pos;
+            aim = m.path[k];
+            Vec3 d = aim - v.pos;
             steer = Turn(std::atan2(d.x, d.z) - v.yaw);
             want = top * std::clamp(1.3f - std::fabs(steer), 0.3f, 1.f);
         }
@@ -2235,8 +2249,11 @@ private:
             }
         if (std::fabs(v.speed) > 0.05f && v.type != 0xC) {  // a land vehicle keeps out of the water
             Vec3 probe = v.pos + forward * (v.speed >= 0 ? 4.f : -4.f);
+            float road = 0;  // where its way leads, the ground ahead is the way's, however it climbs and whatever is overhead
+            bool way = v.speed > 0 && OnWay(m, v.pos - Vec3{0, v.rest, 0}, aim, probe, road) && std::fabs(road - (v.pos.y - v.rest)) < 4.5f;
+            if (way) probe.y = road - 1;
             Guest::Hit g = guest.Ray(probe + Vec3{0, 3, 0}, probe - Vec3{0, 8, 0}, 1 | 2);
-            bool steep = v.speed > 0 && g.hit && g.at.y - (v.pos.y - v.rest) > 3.2f;  // no road: a hillside nobody gets down from
+            bool steep = !way && v.speed > 0 && g.hit && g.at.y - (v.pos.y - v.rest) > 3.2f;  // no road: a hillside nobody gets down from
             // Nor over an edge or up on a crate: the land rises and falls by degrees, a trench or a wall's top all at once.
             // A crack in the ground, or the space between two beams, is no edge.
             float land = v.pos.y - v.rest;
